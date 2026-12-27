@@ -13,7 +13,7 @@ import Test.QuickCheck
 -- | Frames that look like no other frames: a counter put through a
 -- mixing step, so about half the bits of any two differ.
 noise :: Word32 -> Int -> [Word32]
-noise seed n = take n (tail (iterate step seed))
+noise seed n = take n (drop 1 (iterate step seed))
   where
     step x = let y = x * 1664525 + 1013904223 in y `xor` (y `div` 65536)
 

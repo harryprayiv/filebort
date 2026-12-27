@@ -580,6 +580,15 @@ rule Service {
 --   program with what Tables.hs makes: the same 25 tables, and the
 --   same columns in every one. No filebort verb has yet been run on
 --   that copy.
+--   13:04: the copy made again cleanly: 19072 rows in files in his
+--   database and in the copy. `unidork status` on his database: files
+--   19072 (staging 7 movies, 52 episodes; buffer 337; library 17696),
+--   5895 TMDB movies, 7102 associations, 7094 library movies, 20
+--   pending review. filebort's status on the copy: not seen yet.
+--   His build still warned about `tail` in test/PrintSpec.hs line 16:
+--   his tree had the older copy of that file. The check given for
+--   warnings (`nix build -L 2> file`) reads an empty log when Nix has
+--   nothing to build; `nix log .#filebort` is the check now.
 -- NOT TRIED: the real TMDB, subdl or fanart.tv; a move across two file
 -- systems (rsync); filebort reading the database uniDork made; his
 -- NAS; filebort beside uniDork on the same files; the service unit and

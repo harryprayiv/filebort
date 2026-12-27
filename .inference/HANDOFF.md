@@ -81,6 +81,8 @@ Tried on winsmuth by Harry, 2026-12-27 12:46: `nix build -L` built it with GHC 9
 
 Also 12:46: the copy of uniDork's database was restored twice by accident. The second restore failed on every table with "already exists" and "duplicate key", which leaves the first restore as it was. uniDork's own database was only read. The errors list the real database's 25 tables with their columns. Compared by program with filebort's schema: the same 25 tables, and the same columns in every one. One of them shows the real TV search cache keyed with year -1, which is what filebort writes.
 
+13:04, by Harry: the copy was made again cleanly and holds what uniDork's database holds: 19072 rows in `files` in both. `unidork status` on the real database: files 19072 (staging 7 movies and 52 episodes, buffer 337, library 17696), 5895 TMDB movies, 7102 associations, 7094 library movies, 20 pending review. filebort's own `status` on the copy has not been seen yet. His build still warned about `tail` on line 16 of `test/PrintSpec.hs`: the copy in his tree was the older one (the file as delivered at 12:48 has `drop 1` there). The check the assistant gave, `nix build -L 2> file`, read an empty log from a build Nix did not need to repeat, and is replaced by `nix log` in A.
+
 Not tried: the real TMDB, subdl, fanart.tv; filebort reading a database uniDork made (the copy is there, the commands in C to E are not yet run); a move across two file systems; the systemd unit and the root wrapper; the NAS; blade.
 
 Changed at 12:20: `backup` counts, lists and prunes only dumps named for its own database (`NAME-YYYYmmdd-HHMMSS.dump`), so a folder shared with uniDork's dumps loses none of them. Found while writing the procedure below: uniDork's dev shell exports `UNIDORK_BACKUP_DIR`.
@@ -95,11 +97,14 @@ winsmuth:
 ```fish
 cd ~/git/filebort
 git add --intent-to-add .
-nix build -L
+nix build
+nix log .#filebort > /tmp/filebort-build.txt
+grep -c "warning:" /tmp/filebort-build.txt
+grep examples /tmp/filebort-build.txt
 ./result/bin/filebort
 ```
 
-`nix build -L` shows the 242 tests running, and must show no line with `warning` in it. The last command prints the verbs.
+`nix log` prints the log of the build that made `result`, whether it was built just now or earlier. The first `grep` must print 0. The second must print `242 examples, 0 failures`. Do not check with `nix build -L 2> file`: when nothing has changed Nix builds nothing and the file is empty, which proves nothing. The last command prints the verbs.
 
 ### B. A copy of uniDork's database
 
@@ -133,13 +138,14 @@ Every filebort command below starts with `env UNIDORK_DB_NAME=filebort_test UNID
 
 winsmuth, in that shell:
 ```fish
-unidork status
+unidork status > /tmp/unidork-status.txt
 env UNIDORK_DB_NAME=filebort_test UNIDORK_AUTO_BACKUP=0 ~/git/filebort/result/bin/filebort db-init
-env UNIDORK_DB_NAME=filebort_test UNIDORK_AUTO_BACKUP=0 ~/git/filebort/result/bin/filebort status
+env UNIDORK_DB_NAME=filebort_test UNIDORK_AUTO_BACKUP=0 ~/git/filebort/result/bin/filebort status > /tmp/filebort-status.txt
+diff /tmp/unidork-status.txt /tmp/filebort-status.txt
 env UNIDORK_DB_NAME=filebort_test UNIDORK_AUTO_BACKUP=0 ~/git/filebort/result/bin/filebort pending
 ```
 
-The counts under files, movies, tv and cache must be the same in both `status` outputs. filebort prints a few lines uniDork does not (missing, editions, versions, artwork_log).
+`diff` may print only these: uniDork's `[pg-ensure]` line, filebort's four extra lines (`missing:`, `editions:`, `versions:`, `artwork_log:`), and the list of backups. Any line with a count under files, movies, tv or cache in the `diff` is a count that differs, and is what to send back.
 
 ### D. Does it name things as uniDork does
 
