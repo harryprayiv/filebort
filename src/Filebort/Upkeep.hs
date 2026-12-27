@@ -1,0 +1,150 @@
+-- | What uniDork's orchestrator did beside running the stages, where
+-- it is about the renamer's own data: the files waiting for a decision
+-- (pending), the counts (status), and a dump of the database before a
+-- run that writes (backup).
+--
+-- Ported from nix/orchestrator.nix (cmd_pending, cmd_status) and
+-- nix/postgres.nix (pg-backup) of uniDork. Starting, stopping and
+-- restoring a PostgreSQL cluster of its own, which the orchestrator
+-- also did, is not here: on blade the database is the system's.
+module Filebort.Upkeep
+  ( pending
+  , status
+  , Backup (..)
+  , backupInit
+  , backupList
+  , backupRun
+  , repath
+  ) where
+
+import Control.Monad (forM, forM_, unless, when)
+import Data.ByteString.Char8 qualified as B
+import Data.List (isSuffixOf, sortOn)
+import Data.Ord (Down (..))
+import Data.Time.Clock (diffUTCTime, getCurrentTime)
+import Data.Time.Format (defaultTimeLocale, formatTime)
+import Filebort.Plan (listed, tryIO)
+import Filebort.Database (Store, atomically, command, int, query, s, txt)
+import Data.Text qualified as T
+import Nixtune.Catalog.Child (capture)
+import System.Directory (createDirectoryIfMissing, doesFileExist, getModificationTime, removeFile, renameFile)
+
+column :: Store -> B.ByteString -> IO [String]
+column store sql = map (T.unpack . txt . head) . filter (not . null) <$> query store [] sql
+
+-- | uniDork: `unidork pending`. The movie files resolve could not
+-- place, and for the doubtful ones what TMDB offered and how each
+-- scored. `filebort movie-assign FILE_ID TMDB_ID` settles one.
+pending :: (String -> IO ()) -> Store -> IO ()
+pending say store = do
+  say "=== no association, no candidates ==="
+  say "    (no year parsed from the name, or tmdb returned nothing)"
+  mapM_ say =<< column store "SELECT '  ' || rpad(p.file_id::text, 7) || CASE WHEN p.folder IS NULL OR p.folder = p.stem THEN p.name ELSE p.folder || '/' || p.name END FROM (SELECT f.file_id, f.original_name AS name, substring(f.original_path from '([^/]+)/[^/]+$') AS folder, COALESCE(substring(f.original_name from '^(.*)\\.[^.]*$'), f.original_name) AS stem FROM files f LEFT JOIN associations a ON a.file_id = f.file_id LEFT JOIN resolve_candidates c ON c.file_id = f.file_id WHERE a.file_id IS NULL AND c.file_id IS NULL AND f.stage <> 'buffer' AND f.media_kind = 'movie') p ORDER BY p.file_id"
+  say ""
+  say "=== ambiguous, candidates the resolver scored and rejected ==="
+  mapM_ (mapM_ say . lines) =<< column store "SELECT '  ' || rpad(p.file_id::text, 7) || CASE WHEN p.folder IS NULL OR p.folder = p.stem THEN p.name ELSE p.folder || '/' || p.name END || E'\\n' || string_agg('      ' || lpad(p.score::text, 3) || '  tmdb:' || rpad(p.tmdb_id::text, 8) || '  ' || p.title || ' (' || substr(p.release_date, 1, 4) || ')', E'\\n' ORDER BY p.score DESC, p.popularity DESC) FROM (SELECT f.file_id, f.original_name AS name, substring(f.original_path from '([^/]+)/[^/]+$') AS folder, COALESCE(substring(f.original_name from '^(.*)\\.[^.]*$'), f.original_name) AS stem, c.score, c.tmdb_id, c.title, c.release_date, c.popularity FROM resolve_candidates c JOIN files f USING (file_id)) p GROUP BY p.file_id, p.name, p.folder, p.stem ORDER BY p.file_id"
+  say ""
+  say "Pick one with:  filebort movie-assign FILE_ID TMDB_ID"
+
+-- | uniDork: `unidork status`.
+status :: (String -> IO ()) -> Store -> IO ()
+status say store = forM_ sections $ \(title, counts) -> do
+  say ("=== " <> title <> " ===")
+  forM_ counts $ \(label, sql) -> column store ("SELECT COUNT(*)::text FROM " <> sql) >>= \c -> say ("  " <> label <> replicate (20 - length label) ' ' <> concat c)
+  where
+    sections =
+      [ ("files", [ ("total:", "files"), ("staging (movie):", "files WHERE stage = 'staging' AND media_kind = 'movie'"), ("staging (episode):", "files WHERE stage = 'staging' AND media_kind = 'episode'"), ("buffer:", "files WHERE stage = 'buffer'"), ("library:", "files WHERE stage = 'library'"), ("missing:", "files WHERE stage = 'missing'") ])
+      , ("movies", [ ("tmdb movies:", "movies"), ("associations:", "associations"), ("library_movies:", "library_movies"), ("pending review:", "(SELECT DISTINCT file_id FROM resolve_candidates) c"), ("editions:", "movie_editions"), ("versions:", "movie_versions") ])
+      , ("tv", [ ("shows:", "shows"), ("episodes:", "episodes"), ("ep associations:", "episode_associations") ])
+      , ("cache", [ ("probe_cache:", "probe_cache"), ("tmdb searches:", "tmdb_search_cache"), ("tmdb tv searches:", "tmdb_tv_search_cache"), ("season cache:", "tmdb_season_cache"), ("artwork_log:", "artwork_log") ])
+      ]
+
+-- | Where dumps go and how they are made.
+data Backup = Backup
+  { bDir :: !FilePath
+  , bKeep, bAutoHours :: !Int
+  , bPgDump, bPgRestore :: !FilePath
+  , bTarget :: ![String]
+  -- ^ pg_dump's arguments naming the server and the account
+  , bDatabase :: !String
+  }
+
+marker :: Backup -> FilePath
+marker b = bDir b <> "/.unidork-backup-root"
+
+-- | Done once, by hand, with the backup volume mounted. The marker it
+-- leaves is what every later dump looks for: a dump is never written
+-- into a folder without it, so an unmounted NAS is not filled in with
+-- a local folder of "backups".
+backupInit :: (String -> IO ()) -> Backup -> IO ()
+backupInit say b = do
+  createDirectoryIfMissing True (bDir b)
+  now <- getCurrentTime
+  writeFile (marker b) (formatTime defaultTimeLocale "%Y-%m-%dT%H:%M:%SZ\n" now)
+  say ("[backup] initialized backup root at " <> bDir b)
+
+dumps :: Backup -> IO [FilePath]
+dumps b = do
+  names <- filter (".dump" `isSuffixOf`) <$> listed (bDir b)
+  timed <- forM names (\name -> (,) name . either (const Nothing) Just <$> tryIO (getModificationTime (bDir b <> "/" <> name)))
+  pure [ bDir b <> "/" <> name | (name, _) <- sortOn (Down . snd) timed ]
+
+backupList :: (String -> IO ()) -> Backup -> IO ()
+backupList say b = do
+  ready <- doesFileExist (marker b)
+  found <- if ready then dumps b else pure []
+  if not ready then say ("(backup root not initialized: " <> marker b <> " is not there. With the volume mounted, run: filebort backup --init)") else if null found then say "(no backups yet)" else mapM_ say found
+
+-- | A dump of the database, checked to be readable before it takes
+-- its name, and the oldest dumps beyond the number kept removed. With
+-- `auto`, nothing is done when the newest dump is younger than the
+-- hours set. False when a dump was wanted and not made.
+backupRun :: Bool -> (String -> IO ()) -> Backup -> IO Bool
+backupRun auto say b = do
+  ready <- doesFileExist (marker b)
+  before <- if ready then dumps b else pure []
+  now <- getCurrentTime
+  age <- case before of
+    newest : _ -> either (const Nothing) (\at -> Just (floor (diffUTCTime now at / 3600) :: Int)) <$> tryIO (getModificationTime newest)
+    [] -> pure Nothing
+  case () of
+    _
+      | not ready -> False <$ say ("[backup] REFUSING: " <> marker b <> " not found. If this is the first time, with the backup volume mounted, run: filebort backup --init. If the volume is not mounted, mount it; do not make the folder by hand.")
+      | auto, Just h <- age, h < bAutoHours b -> True <$ say ("[backup] auto: newest backup is " <> show h <> "h old (< " <> show (bAutoHours b) <> "h), skipping")
+      | otherwise -> do
+          let dump = bDir b <> "/" <> bDatabase b <> "-" <> formatTime defaultTimeLocale "%Y%m%d-%H%M%S" now <> ".dump"
+              partial = dump <> ".partial"
+          say ("[backup] dumping " <> bDatabase b <> " -> " <> dump)
+          made <- capture 3600 (bPgDump b) (bTarget b <> [ "-Fc", "--no-owner", "-f", partial, bDatabase b ]) ""
+          checked <- either (pure . Left) (const (capture 600 (bPgRestore b) [ "--list", partial ] "")) made
+          case checked of
+            Left why -> False <$ say ("[backup] FAILED: " <> why <> ". Anything written is left at " <> partial)
+            Right listing | B.null listing -> False <$ say ("[backup] FAILED: the dump did not verify, left at " <> partial)
+            Right _ -> do
+              renameFile partial dump
+              say ("[backup] verified: " <> dump)
+              after <- dumps b
+              forM_ (drop (max 1 (bKeep b)) after) $ \old -> do
+                say ("[backup] pruning " <> old)
+                _ <- tryIO (removeFile old)
+                pure ()
+              unless (null after) (say "[backup] done")
+              when (null after) (say "[backup] done, but the dump is not listed in its folder")
+              pure True
+
+-- | Every path the database holds moved from one root to another: for
+-- a database carried from a machine that mounts the videos somewhere
+-- else (uniDork on winsmuth has them under /home/bismuth/NAS/video,
+-- blade under /srv/video). Without `apply` it only counts. Not in
+-- uniDork, which never ran anywhere else.
+repath :: Bool -> (String -> IO ()) -> Store -> FilePath -> FilePath -> IO ()
+repath apply say store from to = atomically store $ do
+  counts <- forM columns $ \(table, col) -> do
+    rows <- query store [ s from ] ("SELECT COUNT(*) FROM " <> table <> ", _in WHERE " <> col <> " = c1 OR left(" <> col <> ", length(c1) + 1) = c1 || '/'")
+    let found = case rows of (v : _) : _ -> int v; _ -> 0
+    say ("  " <> B.unpack table <> "." <> B.unpack col <> replicate (36 - B.length table - B.length col) ' ' <> show found)
+    when (apply && found > 0) (command store [ s from, s to ] ("UPDATE " <> table <> " SET " <> col <> " = c2 || substr(" <> col <> ", length(c1) + 1) FROM _in WHERE " <> col <> " = c1 OR left(" <> col <> ", length(c1) + 1) = c1 || '/'"))
+    pure found
+  say (if apply then "[repath] " <> show (sum counts) <> " path(s) moved from " <> from <> " to " <> to else "[repath] " <> show (sum counts) <> " path(s) begin with " <> from <> ". Nothing was changed; give --apply to move them to " <> to)
+  where
+    columns = [ ("files", "original_path"), ("files", "proposed_folder"), ("probe_cache", "original_path"), ("library_movies", "folder_path"), ("library_movies", "nfo_path"), ("library_movies", "video_file_path"), ("artwork_log", "path") ]

@@ -1,0 +1,325 @@
+-- | filebort: uniDork's movie and TV pipeline, in Haskell.
+--
+-- It is run as uniDork's own binary is: a verb and its arguments, with
+-- the settings in the environment under uniDork's names
+-- (UNIDORK_PATH_INTAKE and the rest, which uniDork's devshell and
+-- orchestrator export). The verbs are uniDork's.
+module Main (main) where
+
+import Control.Exception (IOException, bracket, try)
+import Control.Monad (forM_, unless, when)
+import Data.ByteString.Char8 qualified as B
+import Data.Char (isSpace)
+import Data.List (isPrefixOf)
+import Data.Maybe (fromMaybe, listToMaybe)
+import Data.Text (Text)
+import Data.Text qualified as T
+import Filebort.Art
+import Filebort.Fetch (Net (..))
+import Filebort.Library
+import Filebort.Plan
+import Filebort.Stages
+import Filebort.Database qualified as Store
+import Filebort.Subdl (fetchMissing, fixSubs)
+import Filebort.Tmdb (Raw, apiFrom, live)
+import Filebort.Upkeep
+import System.Environment (getArgs, lookupEnv)
+import System.Exit (exitFailure)
+import System.IO (BufferMode (..), hPutStrLn, hSetBuffering, stderr, stdout)
+
+-- | The formats in uniDork's nix/config.nix.
+movieFormat, tvFormat :: Text
+movieFormat = "{ny} [{gigabytes}.{vf}.{vc}.{bitdepth}b.{minutes}min] ~{crc32}/{ny} [{vc}_{bitdepth}b_{resolution}_{mbps}_{ac}-{channels}] ~{crc32}"
+tvFormat = "{ny}/Season {s00}/{n} - S{s00}E{e00} - {t} [{vc}_{bitdepth}b_{resolution}_{mbps}_{ac}-{channels}] ~{crc32}"
+
+usage :: String
+usage =
+  unlines
+    [ "filebort movies|tv|all  --list | --dry-run | --apply  [--from=ID] [--to=ID] [--only=ID,ID] [--skip=ID,ID]"
+    , "    movies: probe resolve rename sweep subs move index versions nfo artwork artscan"
+    , "    tv:     probe resolve rename sweep move artwork artscan"
+    , "    --dry-run runs every stage, and those marked ! in --list touch no file"
+    , ""
+    , "filebort VERB [args]            one stage, by uniDork's verb:"
+    , "    db-init                   make every table uniDork has, if it is not there"
+    , "    movie-probe               intake to files(stage=staging)"
+    , "    movie-resolve             staging files to TMDB associations"
+    , "    movie-identify            the same, said and not written"
+    , "    movie-rename [--dry-run]  staging to buffer, by UNIDORK_FORMAT_MOVIE"
+    , "    movie-assign FILE_ID TMDB_ID   say by hand which movie a file is"
+    , "    movie-move [FOLDER] [--dry-run]   buffer to library"
+    , "    movie-reconcile  tv-reconcile     probe the buffer again, after changing it by hand"
+    , "    tv-probe  tv-resolve  tv-identify  tv-rename [--dry-run]  tv-move [FOLDER] [--dry-run]"
+    , "    movie-subs [--dry-run]    fetch the subtitles buffer movies lack, from subdl"
+    , "    movie-index [--force] [ROOTS_FILE]   library folders to files and library_movies"
+    , "    movie-versions            the copies of one movie sorted into editions (database only)"
+    , "    movie-nfo [--dry-run]     stamp the version lines into each movie.nfo"
+    , "    movie-artwork [--dry-run]  tv-artwork [--dry-run]   fetch artwork into library folders"
+    , "    artwork-scan              artwork_log made to say what artwork is on disk"
+    , "    sweep-stage               retire staging rows whose file is gone"
+    , "    clean-stage               empty probe_cache, so the next probe reads every file again"
+    , "    repath /OLD /NEW [--apply]   move every path in the database from one root to another"
+    , "    pending                   the movie files resolve could not place, with what TMDB offered"
+    , "    status                    counts of files by stage, movies, shows, caches, and the backups"
+    , "    backup [--init|--list|--auto]   dump the database into UNIDORK_BACKUP_DIR (pg_dump -Fc)"
+    , "    sweep-missing             delete the retired rows"
+    , ""
+    , "filebort plan movies|tv --intake DIR --buffer DIR --tmdb-token-file PATH [--format TEXT] [--state DIR]"
+    , "    what rename would do, with no database"
+    , ""
+    , "Settings are read from the environment, under uniDork's names:"
+    , "    UNIDORK_DB_HOST UNIDORK_DB_PORT UNIDORK_DB_USER UNIDORK_DB_NAME"
+    , "    UNIDORK_PATH_INTAKE UNIDORK_PATH_BUFFER UNIDORK_PATH_LIBRARY"
+    , "    UNIDORK_PATH_TV_INTAKE UNIDORK_PATH_TV_BUFFER UNIDORK_PATH_TV_LIBRARY"
+    , "    UNIDORK_FORMAT_MOVIE UNIDORK_FORMAT_TV    (uniDork's own when not set)"
+    , "    UNIDORK_TOKEN_TMDB                        a file holding TMDB's v4 read access token"
+    , "    UNIDORK_TOKEN_SUB UNIDORK_TOKEN_FANART    files holding the subdl and fanart.tv keys (both optional)"
+    , "    UNIDORK_TUNE_SUB_LANGS UNIDORK_TUNE_SUB_DELAY_MS UNIDORK_ART_MOVIES UNIDORK_ART_TV"
+    , "    UNIDORK_ART_THROTTLE_TMDB_MS UNIDORK_ART_THROTTLE_FANART_MS UNIDORK_PATH_CONFIG"
+    , "    UNIDORK_BACKUP_DIR UNIDORK_BACKUP_KEEP UNIDORK_BACKUP_AUTO_HOURS UNIDORK_AUTO_BACKUP"
+    , "        with UNIDORK_BACKUP_DIR set, --apply dumps the database first unless a dump is younger than the hours set"
+    , "    UNIDORK_TUNE_SUB_LANGS                    subtitle languages, with commas; en,es,th when not set"
+    , "    FILEBORT_PSQL FILEBORT_FFPROBE FILEBORT_CURL FILEBORT_RSYNC FILEBORT_PG_DUMP FILEBORT_PG_RESTORE   where those programs are, when not on the PATH"
+    ]
+
+failed :: String -> IO a
+failed why = hPutStrLn stderr ("filebort: " <> why) >> exitFailure
+
+env :: String -> IO String
+env name = lookupEnv name >>= maybe (failed (name <> " is not set")) pure
+
+envOr :: String -> String -> IO String
+envOr name fallback = fromMaybe fallback <$> lookupEnv name
+
+strip :: String -> String
+strip = reverse . dropWhile (== '/') . reverse
+
+config :: IO Config
+config =
+  Config
+    <$> (strip <$> env "UNIDORK_PATH_INTAKE")
+    <*> (strip <$> env "UNIDORK_PATH_BUFFER")
+    <*> (strip <$> env "UNIDORK_PATH_LIBRARY")
+    <*> (strip <$> env "UNIDORK_PATH_TV_INTAKE")
+    <*> (strip <$> env "UNIDORK_PATH_TV_BUFFER")
+    <*> (strip <$> env "UNIDORK_PATH_TV_LIBRARY")
+    <*> (T.pack <$> envOr "UNIDORK_FORMAT_MOVIE" (T.unpack movieFormat))
+    <*> (T.pack <$> envOr "UNIDORK_FORMAT_TV" (T.unpack tvFormat))
+    <*> (filter (not . T.null) . map T.strip . T.splitOn "," . T.pack <$> envOr "UNIDORK_TUNE_SUB_LANGS" "en,es,th")
+    <*> envOr "FILEBORT_FFPROBE" "ffprobe"
+    <*> envOr "FILEBORT_RSYNC" "rsync"
+    <*> pure putStrLn
+
+-- | The database, with its tables checked for.
+withStore :: Bool -> (Store.Store -> IO a) -> IO a
+withStore needSchema act = do
+  host <- envOr "UNIDORK_DB_HOST" "localhost"
+  port <- envOr "UNIDORK_DB_PORT" "5434"
+  user <- envOr "UNIDORK_DB_USER" "postgres"
+  name <- envOr "UNIDORK_DB_NAME" "filebort"
+  psql <- envOr "FILEBORT_PSQL" "psql"
+  let target = (if "/" `isPrefixOf` host then "host=" <> host else "host=" <> host) <> " port=" <> port <> " user=" <> user <> " dbname=" <> name
+  bracket (Store.open psql target) Store.close $ \store -> do
+    when needSchema $ do
+      ready <- Store.hasSchema store
+      unless ready (failed ("the database " <> name <> " has no uniDork tables. Restore a uniDork backup into it, or run: filebort db-init"))
+    act store
+
+tmdb :: IO Raw
+tmdb = do
+  file <- env "UNIDORK_TOKEN_TMDB"
+  token <- B.filter (not . isSpace) <$> B.readFile file
+  when (B.null token) (failed ("the TMDB token file, " <> file <> ", is empty"))
+  curl <- envOr "FILEBORT_CURL" "curl"
+  live curl token
+
+-- | Where dumps of the database go, when UNIDORK_BACKUP_DIR says.
+backup :: IO (Maybe Backup)
+backup = do
+  dir <- lookupEnv "UNIDORK_BACKUP_DIR"
+  host <- envOr "UNIDORK_DB_HOST" "localhost"
+  port <- envOr "UNIDORK_DB_PORT" "5434"
+  user <- envOr "UNIDORK_DB_USER" "postgres"
+  name <- envOr "UNIDORK_DB_NAME" "filebort"
+  let number var fallback = maybe fallback (\v -> if not (null v) && all (`elem` ['0' .. '9']) v && length v < 6 then read v else fallback) <$> lookupEnv var
+  keep <- number "UNIDORK_BACKUP_KEEP" 10
+  hours <- number "UNIDORK_BACKUP_AUTO_HOURS" 2
+  dump <- envOr "FILEBORT_PG_DUMP" "pg_dump"
+  restore <- envOr "FILEBORT_PG_RESTORE" "pg_restore"
+  pure ((\d -> Backup (strip d) keep hours dump restore [ "-h", host, "-p", port, "-U", user ] name) <$> dir)
+
+-- | A key kept in a file. Nothing when the setting, the file or the
+-- key is not there.
+keyFile :: String -> Maybe FilePath -> IO (Maybe Text)
+keyFile name fallback = do
+  path <- maybe fallback Just <$> lookupEnv name
+  case path of
+    Nothing -> pure Nothing
+    Just file -> do
+      read' <- try (B.readFile file) :: IO (Either IOException B.ByteString)
+      pure (case read' of
+        Right bytes | key <- T.strip (T.pack (B.unpack bytes)), not (T.null key) -> Just key
+        _ -> Nothing)
+
+net :: IO Net
+net = do
+  home <- envOr "HOME" "/var/empty"
+  let number name fallback = maybe fallback (\v -> if not (null v) && all (`elem` ['0' .. '9']) v && length v < 8 then read v else fallback) <$> lookupEnv name
+      kinds name fallback = parseKinds . T.pack <$> envOr name fallback
+  Net
+    <$> envOr "FILEBORT_CURL" "curl"
+    <*> keyFile "UNIDORK_TOKEN_TMDB" Nothing
+    <*> keyFile "UNIDORK_TOKEN_SUB" Nothing
+    <*> keyFile "UNIDORK_TOKEN_FANART" (Just (home <> "/.config/uniDork/fanart-token"))
+    <*> number "UNIDORK_TUNE_SUB_DELAY_MS" 2000
+    <*> number "UNIDORK_ART_THROTTLE_TMDB_MS" 250
+    <*> number "UNIDORK_ART_THROTTLE_FANART_MS" 500
+    <*> kinds "UNIDORK_ART_MOVIES" "poster"
+    <*> kinds "UNIDORK_ART_TV" "banner"
+
+-- | The library's roots: the lines of the file given, or of the one
+-- UNIDORK_PATH_CONFIG names, or the movie library alone.
+roots :: Config -> Maybe FilePath -> IO [FilePath]
+roots c given = do
+  file <- maybe (lookupEnv "UNIDORK_PATH_CONFIG") (pure . Just) given
+  case file of
+    Nothing -> pure [ cLibrary c ]
+    Just f -> map (strip . T.unpack) . filter (not . T.null) . map T.strip . T.lines . T.pack . B.unpack <$> B.readFile f
+
+-- | One of uniDork's verbs.
+verb :: String -> [String] -> IO ()
+verb name rest = case name of
+  "db-init" -> withStore False Store.initSchema >> putStrLn "[db-init] every uniDork table is there"
+  "movie-probe" -> staged probeMovies
+  "movie-resolve" -> staged (\c s -> tmdb >>= resolveMovies False c s)
+  "movie-identify" -> staged (\c s -> tmdb >>= resolveMovies True c s)
+  "repath" -> case filter (not . ("--" `isPrefixOf`)) rest of
+    [ from, to ] | "/" `isPrefixOf` from, "/" `isPrefixOf` to -> withStore True (\st -> repath ("--apply" `elem` rest) putStrLn st (strip from) (strip to))
+    _ -> failed "usage: filebort repath /OLD/ROOT /NEW/ROOT [--apply]"
+  "clean-stage" -> putStrLn "[clean-stage] truncating probe_cache" >> withStore True (`Store.statement` "TRUNCATE probe_cache") >> putStrLn "[clean-stage] done (files and associations left intact)"
+  "pending" -> withStore True (pending putStrLn)
+  "status" -> withStore True (status putStrLn) >> putStrLn "=== backups ===" >> backup >>= maybe (putStrLn "  (UNIDORK_BACKUP_DIR is not set)") (backupList (putStrLn . ("  " <>)))
+  "backup" -> backup >>= \case
+    Nothing -> failed "UNIDORK_BACKUP_DIR is not set"
+    Just b
+      | "--init" `elem` rest -> backupInit putStrLn b
+      | "--list" `elem` rest -> backupList putStrLn b
+      | otherwise -> backupRun ("--auto" `elem` rest) putStrLn b >>= \ok -> unless ok exitFailure
+  "db-migrate" -> verb "db-init" rest
+  "db-tv-init" -> verb "db-init" rest
+  "movie-rename" -> staged (\c s -> net >>= \n -> renameMovies dry c s (fetchMissing n (cSay c)))
+  "movie-subs" -> staged (\c s -> net >>= \n -> fixSubs dry c n s)
+  "movie-index" -> staged (\c s -> roots c folder >>= indexLibrary ("--force" `elem` rest) c s)
+  "movie-versions" -> staged buildVersions
+  "movie-nfo" -> staged (stampNfos dry)
+  "movie-artwork" -> staged (\c s -> net >>= \n -> movieArtwork dry c n s)
+  "tv-artwork" -> staged (\c s -> net >>= \n -> tvArtwork dry c n s)
+  "artwork-scan" -> staged scanArtwork
+  "movie-move" -> staged (\c s -> moveMovies dry c s folder)
+  "movie-reconcile" -> staged reconcileMovies
+  "movie-assign" -> case mapM readNat (filter (not . ("--" `isPrefixOf`)) rest) of
+    Just [ file, movie ] -> staged (\c s -> tmdb >>= \raw -> assignMovie c s raw file movie)
+    _ -> failed "usage: filebort movie-assign FILE_ID TMDB_ID, both numbers"
+  "tv-reconcile" -> staged reconcileEpisodes
+  "tv-probe" -> staged probeEpisodes
+  "tv-resolve" -> staged (\c s -> tmdb >>= resolveEpisodes False c s)
+  "tv-identify" -> staged (\c s -> tmdb >>= resolveEpisodes True c s)
+  "tv-rename" -> staged (renameEpisodes dry)
+  "tv-move" -> staged (\c s -> moveShows dry c s folder)
+  "sweep-stage" -> staged sweepStale
+  "sweep-missing" -> withStore True Store.sweepMissing >> putStrLn "[sweep-missing] cleared stage='missing' rows"
+  other -> failed ("unknown verb '" <> other <> "'. Run filebort with no arguments for the list")
+  where
+    dry = "--dry-run" `elem` rest
+    folder = listToMaybe (filter (not . ("--" `isPrefixOf`)) rest)
+    staged act = config >>= \c -> withStore True (act c)
+    readNat t = if not (null t) && all (`elem` ['0' .. '9']) t && length t < 10 then Just (read t :: Int) else Nothing
+
+-- | The stages of a pipeline, in uniDork's order: its id, whether it
+-- writes files, and the verb.
+stages :: String -> [(String, Bool, String)]
+stages kind
+  | kind == "movies" =
+      [ ("probe", False, "movie-probe"), ("resolve", False, "movie-resolve"), ("rename", True, "movie-rename"), ("sweep", True, "sweep-stage"), ("subs", True, "movie-subs"), ("move", True, "movie-move")
+      , ("index", False, "movie-index"), ("versions", False, "movie-versions"), ("nfo", True, "movie-nfo"), ("artwork", True, "movie-artwork"), ("artscan", False, "artwork-scan")
+      ]
+  | otherwise = [ ("probe", False, "tv-probe"), ("resolve", False, "tv-resolve"), ("rename", True, "tv-rename"), ("sweep", True, "sweep-stage"), ("move", True, "tv-move"), ("artwork", True, "tv-artwork"), ("artscan", False, "artwork-scan") ]
+
+pipeline :: [String] -> [String] -> IO ()
+pipeline kinds flags = do
+  let value name = listToMaybe [ drop (length name + 1) f | f <- flags, (name <> "=") `isPrefixOf` f ]
+      listOf name = maybe [] (map T.unpack . T.splitOn "," . T.pack) (value name)
+      chosen kind =
+        let all' = stages kind
+            ids = map (\(i, _, _) -> i) all'
+            from = maybe all' (\f -> dropWhile (\(i, _, _) -> i /= f) all') (value "--from")
+            upTo = maybe from (\f -> reverse (dropWhile (\(i, _, _) -> i /= f) (reverse from))) (value "--to")
+            only = case listOf "--only" of
+              [] -> upTo
+              wanted -> filter (\(i, _, _) -> i `elem` wanted) upTo
+         in (ids, filter (\(i, _, _) -> i `notElem` listOf "--skip") only)
+      unknown = [ f | f <- flags, f `notElem` [ "--list", "--dry-run", "--apply" ], not (any (\p -> (p <> "=") `isPrefixOf` f) [ "--from", "--to", "--only", "--skip" ]) ]
+      named = concat [ listOf "--only", listOf "--skip", maybe [] pure (value "--from"), maybe [] pure (value "--to") ]
+  unless (null unknown) (failed ("not understood: " <> unwords unknown))
+  forM_ named $ \i -> unless (i `elem` map (\(x, _, _) -> x) (stages "movies")) (failed ("no such stage: " <> i))
+  let run = "--apply" `elem` flags || "--dry-run" `elem` flags
+  forM_ kinds $ \kind -> do
+    let (_, plan) = chosen kind
+    putStrLn (kind <> ":")
+    forM_ plan $ \(ident, writes, v) -> putStrLn ("  " <> (if writes then "! " else "  ") <> ident <> replicate (9 - length ident) ' ' <> v)
+  if not run
+    then unless ("--list" `elem` flags) (failed "nothing was run. Give --dry-run or --apply (or --list to only see the stages)")
+    else do
+      -- uniDork's orchestrator: --apply "takes a throttled auto-backup
+      -- first", and goes on with a warning when the backup fails
+      when ("--apply" `elem` flags) $ do
+        auto <- envOr "UNIDORK_AUTO_BACKUP" "1"
+        b <- backup
+        case b of
+          Just b' | auto == "1" -> backupRun True putStrLn b' >>= \ok -> unless ok (putStrLn "[filebort] WARNING: the backup before this run failed (backup root not mounted?). Going on. Run 'filebort backup --init' with the volume mounted.")
+          _ -> pure ()
+      let passed = [ "--dry-run" | "--apply" `notElem` flags ]
+      -- the artwork inventory covers movies and shows alike, so it is
+      -- run once, after every kind (uniDork's orchestrator: a global stage)
+      forM_ kinds $ \kind -> forM_ (snd (chosen kind)) $ \(ident, _, v) -> unless (ident == "artscan") $ do
+        putStrLn ("==> " <> kind <> " " <> ident)
+        verb v passed
+      when (any (any (\(i, _, _) -> i == "artscan") . snd . chosen) kinds) $ do
+        putStrLn "==> artscan"
+        verb "artwork-scan" passed
+
+flagsOf :: [String] -> Either String [(String, String)]
+flagsOf [] = Right []
+flagsOf (name@('-' : '-' : _) : value : rest) = ((name, value) :) <$> flagsOf rest
+flagsOf (other : _) = Left ("not understood: " <> other)
+
+plan' :: String -> [String] -> IO ()
+plan' kind rest = case flagsOf rest of
+  Left why -> failed why
+  Right given -> do
+    let need name = maybe (Left ("missing " <> name)) Right (lookup name given)
+        known = [ "--intake", "--buffer", "--tmdb-token-file", "--format", "--state", "--ffprobe", "--curl" ]
+    case (filter (`notElem` known) (map fst given), need "--intake", need "--buffer", need "--tmdb-token-file") of
+      (unknown : _, _, _, _) -> failed ("not understood: " <> unknown)
+      ([], Right intake, Right buffer, Right tokenFile) -> do
+        token <- B.filter (not . isSpace) <$> B.readFile tokenFile
+        when (B.null token) (failed "the TMDB token file is empty")
+        api <- apiFrom <$> live (fromMaybe "curl" (lookup "--curl" given)) token
+        let options = Options (fromMaybe "ffprobe" (lookup "--ffprobe" given)) (lookup "--state" given) putStrLn
+            format fallback = maybe fallback T.pack (lookup "--format" given)
+        done <- if kind == "movies" then planMovies options api (format movieFormat) (strip intake) (strip buffer) else planEpisodes options api (format tvFormat) (strip intake) (strip buffer)
+        either failed (const (pure ())) done
+      (_, i, b, tk) -> failed (unwords [ why | Left why <- [ i, b, tk ] ])
+
+main :: IO ()
+main = do
+  hSetBuffering stdout LineBuffering
+  args <- getArgs
+  case args of
+    [] -> putStr usage
+    [ h ] | h `elem` [ "help", "--help", "-h" ] -> putStr usage
+    "plan" : kind : rest | kind `elem` [ "movies", "tv" ] -> plan' kind rest
+    "movies" : flags -> pipeline [ "movies" ] flags
+    "tv" : flags -> pipeline [ "tv" ] flags
+    "all" : flags -> pipeline [ "movies", "tv" ] flags
+    name : rest -> verb name rest

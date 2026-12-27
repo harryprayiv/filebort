@@ -1,0 +1,375 @@
+# filebort: the movie and TV renamer (.inference/filebort.allium),
+# uniDork's pipeline in Haskell, as a service.
+#
+# services.filebort. It needs nothing of nixtune. The music renaming
+# that is also in this package is not run by this service: nixtune's
+# catalog runs it, as its shelving stage.
+#
+# ============================================================================
+# WHAT IT DOES
+# ============================================================================
+#
+# One run is `filebort all`: for movies the stages probe, resolve, rename,
+# sweep, subs, move, index, versions, nfo, artwork; for TV probe,
+# resolve, rename, sweep, move, artwork; then the artwork inventory
+# once. They are uniDork's stages under uniDork's names, against a
+# database with uniDork's tables.
+#
+# With dryRun, which is the default, a run is `filebort all --dry-run`: every
+# stage runs, the database is written, and no file is created, moved or
+# deleted. The journal says what would be done. Set dryRun = false once
+# that reads right.
+#
+# schedule is a systemd calendar expression. Left null there is no
+# timer and a run is started by hand: systemctl start filebort.service.
+#
+# ============================================================================
+# BY HAND
+# ============================================================================
+#
+# `filebort` is put on the machine's PATH as a wrapper that has to be run
+# as root. It starts the real program as a transient unit under the
+# service's account, with the same settings and the same keys, and
+# gives its output to the terminal:
+#
+#   sudo filebort status
+#   sudo filebort pending
+#   sudo filebort movie-assign 1234 603
+#   sudo filebort movies --dry-run --only=probe,resolve
+#
+# ============================================================================
+# THE DATABASE
+# ============================================================================
+#
+# A database named after the account, on this machine's PostgreSQL,
+# reached over the local socket as that account. Every run begins with
+# `filebort db-init`, which makes any table that is not there and touches
+# none that is. To carry uniDork's data over, restore its dump into
+# the database BEFORE the first run:
+#
+#   sudo -u filebort pg_restore --no-owner -d filebort /path/to/filebort-YYYYmmdd-HHMMSS.dump
+#
+# ============================================================================
+# THE KEYS
+# ============================================================================
+#
+# tmdbTokenFile is TMDB's v4 read access token and is needed.
+# subdlKeyFile and fanartKeyFile are optional: without the first no
+# subtitle is fetched from subdl, without the second no banner from
+# fanart.tv. systemd reads each file as root and hands it to the
+# program as a credential, so the files stay root's. No key is ever an
+# argument of a program or a line in the journal.
+{
+  config,
+  lib,
+  pkgs,
+  ...
+}:
+let
+  inherit (lib) mkEnableOption mkOption types;
+  cfg = config.services.filebort;
+
+  three = about: {
+    intake = mkOption {
+      type = types.str;
+      description = "Where new ${about} are dropped.";
+    };
+    buffer = mkOption {
+      type = types.str;
+      description = "Where renamed ${about} wait before they go to the library. On the same file system as the intake, so a rename is a rename.";
+    };
+    library = mkOption {
+      type = types.str;
+      description = "The ${about} library.";
+    };
+  };
+
+  postgres = config.services.postgresql.package;
+
+  environment = {
+    UNIDORK_DB_HOST = "/run/postgresql";
+    UNIDORK_DB_PORT = toString config.services.postgresql.settings.port;
+    UNIDORK_DB_USER = cfg.user;
+    UNIDORK_DB_NAME = cfg.user;
+    UNIDORK_PATH_INTAKE = cfg.movies.intake;
+    UNIDORK_PATH_BUFFER = cfg.movies.buffer;
+    UNIDORK_PATH_LIBRARY = cfg.movies.library;
+    UNIDORK_PATH_TV_INTAKE = cfg.tv.intake;
+    UNIDORK_PATH_TV_BUFFER = cfg.tv.buffer;
+    UNIDORK_PATH_TV_LIBRARY = cfg.tv.library;
+    UNIDORK_FORMAT_MOVIE = cfg.movies.format;
+    UNIDORK_FORMAT_TV = cfg.tv.format;
+    UNIDORK_TUNE_SUB_LANGS = lib.concatStringsSep "," cfg.subtitles.languages;
+    UNIDORK_TUNE_SUB_DELAY_MS = toString cfg.subtitles.delayMs;
+    UNIDORK_ART_MOVIES = lib.concatStringsSep "," cfg.artwork.movies;
+    UNIDORK_ART_TV = lib.concatStringsSep "," cfg.artwork.tv;
+    UNIDORK_AUTO_BACKUP = if cfg.backup.dir != null then "1" else "0";
+    FILEBORT_PSQL = "${postgres}/bin/psql";
+    FILEBORT_PG_DUMP = "${postgres}/bin/pg_dump";
+    FILEBORT_PG_RESTORE = "${postgres}/bin/pg_restore";
+    FILEBORT_FFPROBE = "${pkgs.ffmpeg-headless}/bin/ffprobe";
+    FILEBORT_CURL = "${pkgs.curl}/bin/curl";
+    FILEBORT_RSYNC = "${pkgs.rsync}/bin/rsync";
+  }
+  // lib.optionalAttrs (cfg.backup.dir != null) {
+    UNIDORK_BACKUP_DIR = cfg.backup.dir;
+    UNIDORK_BACKUP_KEEP = toString cfg.backup.keep;
+    UNIDORK_BACKUP_AUTO_HOURS = toString cfg.backup.everyHours;
+  };
+
+  # A key's name as a credential and the file it is read from.
+  keys = lib.filterAttrs (_: file: file != null) {
+    tmdb = cfg.tmdbTokenFile;
+    subdl = cfg.subdlKeyFile;
+    fanart = cfg.fanartKeyFile;
+  };
+  credentials = lib.mapAttrsToList (name: file: "${name}:${file}") keys;
+
+  # The program with each key's setting pointed at the credential
+  # systemd made of it.
+  run = pkgs.writeShellScript "filebort-with-keys" ''
+    export UNIDORK_TOKEN_TMDB="$CREDENTIALS_DIRECTORY/tmdb"
+    ${lib.optionalString (cfg.subdlKeyFile != null) ''export UNIDORK_TOKEN_SUB="$CREDENTIALS_DIRECTORY/subdl"''}
+    export UNIDORK_TOKEN_FANART="$CREDENTIALS_DIRECTORY/fanart"
+    exec ${lib.getExe cfg.package} "$@"
+  '';
+
+  writable = [
+    cfg.movies.intake
+    cfg.movies.buffer
+    cfg.movies.library
+    cfg.tv.intake
+    cfg.tv.buffer
+    cfg.tv.library
+  ]
+  ++ lib.optional (cfg.backup.dir != null) cfg.backup.dir;
+
+  byHand = pkgs.writeShellScriptBin "filebort" ''
+    if [ "$(${pkgs.coreutils}/bin/id -u)" != 0 ]; then
+      echo "filebort: run it as root (sudo filebort ...). It starts under the ${cfg.user} account with the keys systemd hands it." >&2
+      exit 1
+    fi
+    exec ${config.systemd.package}/bin/systemd-run --quiet --collect --pipe --wait \
+      -p User=${cfg.user} -p Group=${cfg.group} -p MemoryMax=${cfg.memoryMax} \
+      ${lib.concatMapStringsSep " " (c: "-p ${lib.escapeShellArg "LoadCredential=${c}"}") credentials} \
+      ${lib.concatStringsSep " " (lib.mapAttrsToList (k: v: lib.escapeShellArg "--setenv=${k}=${v}") environment)} \
+      ${run} "$@"
+  '';
+in
+{
+  options.services.filebort = {
+    enable = mkEnableOption "filebort, the movie and TV renamer";
+
+    package = mkOption {
+      type = types.package;
+      default = pkgs.callPackage ../../default.nix { };
+      defaultText = lib.literalExpression "pkgs.callPackage ../../default.nix { }";
+      description = "The filebort package.";
+    };
+
+    user = mkOption {
+      type = types.str;
+      default = "filebort";
+      description = ''
+        The account the renamer runs as, and the name of its database.
+        It has to be able to write the six directories. When the videos
+        are on an NFS share, this is the account whose id the share's
+        files carry. An account other than `filebort` is not made here.
+      '';
+    };
+
+    group = mkOption {
+      type = types.str;
+      default = "filebort";
+      description = "The group it runs as.";
+    };
+
+    movies = three "movies" // {
+      format = mkOption {
+        type = types.str;
+        default = "{ny} [{gigabytes}.{vf}.{vc}.{bitdepth}b.{minutes}min] ~{crc32}/{ny} [{vc}_{bitdepth}b_{resolution}_{mbps}_{ac}-{channels}] ~{crc32}";
+        description = "The folder and the file a movie is given, with one `/` between them. uniDork's own.";
+      };
+    };
+
+    tv = three "episodes" // {
+      format = mkOption {
+        type = types.str;
+        default = "{ny}/Season {s00}/{n} - S{s00}E{e00} - {t} [{vc}_{bitdepth}b_{resolution}_{mbps}_{ac}-{channels}] ~{crc32}";
+        description = "The show folder, the season folder and the file an episode is given. uniDork's own.";
+      };
+    };
+
+    tmdbTokenFile = mkOption {
+      type = types.str;
+      description = "A file holding TMDB's v4 read access token, on one line.";
+    };
+
+    subdlKeyFile = mkOption {
+      type = types.nullOr types.str;
+      default = null;
+      description = "A file holding the subdl.com API key. Null: no subtitle is fetched; the ones a download brings are still taken along.";
+    };
+
+    fanartKeyFile = mkOption {
+      type = types.nullOr types.str;
+      default = null;
+      description = "A file holding the fanart.tv API key. Null: no show banner is fetched.";
+    };
+
+    subtitles = {
+      languages = mkOption {
+        type = types.listOf types.str;
+        default = [
+          "en"
+          "es"
+          "th"
+        ];
+        description = "The languages every movie should have a subtitle file in.";
+      };
+      delayMs = mkOption {
+        type = types.ints.unsigned;
+        default = 2000;
+        description = "The wait before each question to subdl, in milliseconds.";
+      };
+    };
+
+    artwork = {
+      movies = mkOption {
+        type = types.listOf (
+          types.enum [
+            "poster"
+            "fanart"
+            "logo"
+          ]
+        );
+        default = [
+          "poster"
+          "fanart"
+          "logo"
+        ];
+        description = "The artwork fetched into each movie folder.";
+      };
+      tv = mkOption {
+        type = types.listOf (
+          types.enum [
+            "poster"
+            "fanart"
+            "logo"
+            "banner"
+          ]
+        );
+        default = [ "banner" ];
+        description = "The artwork fetched into each show folder.";
+      };
+    };
+
+    backup = {
+      dir = mkOption {
+        type = types.nullOr types.str;
+        default = null;
+        description = ''
+          Where a dump of the database is written before a run that
+          writes files. Null: no dump. The directory has to be made
+          ready once, by hand, with its volume mounted:
+          `sudo filebort backup --init`. Without that every dump is refused
+          and the run goes on with a warning.
+        '';
+      };
+      keep = mkOption {
+        type = types.ints.positive;
+        default = 10;
+        description = "How many dumps are kept.";
+      };
+      everyHours = mkOption {
+        type = types.ints.unsigned;
+        default = 2;
+        description = "No dump is made while the newest is younger than this.";
+      };
+    };
+
+    dryRun = mkOption {
+      type = types.bool;
+      default = true;
+      description = "Run every stage and touch no file. The database is written either way.";
+    };
+
+    schedule = mkOption {
+      type = types.nullOr types.str;
+      default = null;
+      example = "*-*-* 04:30:00";
+      description = "When a run is started, as a systemd calendar expression. Null: only by hand.";
+    };
+
+    memoryMax = mkOption {
+      type = types.str;
+      default = "512M";
+      description = ''
+        The most memory a run may hold, ffprobe, curl and rsync
+        included. The program itself is built to stop at 256 MB of
+        heap; the whole pipeline on a small library peaked at 16 MB.
+      '';
+    };
+  };
+
+  config = lib.mkIf cfg.enable {
+    environment.systemPackages = [ byHand ];
+
+    users.users = lib.mkIf (cfg.user == "filebort") {
+      filebort = {
+        isSystemUser = true;
+        inherit (cfg) group;
+      };
+    };
+    users.groups = lib.mkIf (cfg.group == "filebort") { filebort = { }; };
+
+    services.postgresql = {
+      enable = true;
+      ensureDatabases = [ cfg.user ];
+      ensureUsers = [
+        {
+          name = cfg.user;
+          ensureDBOwnership = true;
+        }
+      ];
+    };
+
+    systemd.services.filebort = {
+      description = "filebort, the movie and TV renamer";
+      after = [
+        "network-online.target"
+        "postgresql.target"
+      ];
+      wants = [ "network-online.target" ];
+      requires = [ "postgresql.target" ];
+      unitConfig.RequiresMountsFor = writable;
+      inherit environment;
+      serviceConfig = {
+        Type = "oneshot";
+        ExecStartPre = "${run} db-init";
+        ExecStart = "${run} all ${if cfg.dryRun then "--dry-run" else "--apply"}";
+        User = cfg.user;
+        Group = cfg.group;
+        LoadCredential = credentials;
+        MemoryMax = cfg.memoryMax;
+        Nice = 10;
+        IOSchedulingClass = "idle";
+        TimeoutStartSec = "infinity";
+        NoNewPrivileges = true;
+        PrivateTmp = true;
+        ProtectSystem = "strict";
+        ProtectHome = "read-only";
+        ReadWritePaths = writable;
+      };
+    };
+
+    systemd.timers.filebort = lib.mkIf (cfg.schedule != null) {
+      description = "filebort, on its schedule";
+      wantedBy = [ "timers.target" ];
+      timerConfig = {
+        OnCalendar = cfg.schedule;
+        Persistent = true;
+      };
+    };
+  };
+}

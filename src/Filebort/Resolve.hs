@@ -1,0 +1,160 @@
+-- | Deciding which movie or which episodes a file is.
+--
+-- Ported from uniDork's Resolve.resolveOne, Tmdb.pickBestWithRuntime
+-- and runtimeWinner, Tv.Resolve.resolveOne and resolveShowPick. The
+-- order of what is believed is uniDork's:
+--
+--   a movie   the TMDB id in an NFO beside it; else a title and year,
+--             from the NFO or read out of the file's name, searched
+--             for and scored. Candidates tied at the best score are
+--             settled by the one whose running time is within fifteen
+--             minutes of the file's, and failing that by popularity.
+--   a show    the id in a tvshow.nfo; a {tmdb-N} tag in a folder name;
+--             an IMDB id from an NFO or an {imdb-ttN} tag; else the
+--             title searched for and scored.
+--
+-- Nothing here reads a disk or a database. TMDB is `Api`.
+module Filebort.Resolve
+  ( MovieHint (..)
+  , MovieOutcome (..)
+  , resolveMovie
+  , ShowHint (..)
+  , EpisodeOutcome (..)
+  , resolveEpisode
+  ) where
+
+import Data.Maybe (isNothing)
+import Data.Text (Text)
+import Data.Text qualified as T
+import Filebort.Episode
+import Filebort.Naming (Job (..), Movie (..), basenameNoExt)
+import Filebort.Release
+import Filebort.Tmdb (Api (..), Series (..))
+
+-- | What an NFO beside a movie says.
+data MovieHint = MovieHint
+  { hTitle :: !(Maybe Text)
+  , hYear :: !(Maybe Int)
+  , hTmdb :: !(Maybe Int)
+  }
+  deriving stock (Eq, Show)
+
+data MovieOutcome
+  = MovieResolved !Movie !Int !Text
+  -- ^ the movie, the confidence, and how: "nfo_id" or "title_year"
+  | MovieNoHint
+  -- ^ no id, and no title and year to search for
+  | MovieNoResults
+  | MovieAmbiguous ![(Candidate, Int)]
+  | MovieError !String
+  deriving stock (Eq, Show)
+
+-- | The file's name, how long it runs in seconds, and its hints.
+resolveMovie :: Api -> Text -> Double -> MovieHint -> IO MovieOutcome
+resolveMovie api fileName seconds hint = case hTmdb hint of
+  Just ident -> either (const (MovieError "details fetch failed")) (\m -> MovieResolved m 100 "nfo_id") <$> movieDetails api ident
+  Nothing -> case wanted of
+    Nothing -> pure MovieNoHint
+    Just p -> do
+      found <- searchMovies api (rTitle p) (rYear p)
+      case found of
+        Left why -> pure (MovieError why)
+        Right candidates -> do
+          let scored = [ (c, scoreMovie p Nothing c) | c <- candidates ]
+          picked <- pick scored
+          case picked of
+            Just (c, s) -> either (const (MovieError "details fetch failed")) (\m -> MovieResolved m s "title_year") <$> movieDetails api (cId c)
+            Nothing -> pure (if null scored then MovieNoResults else MovieAmbiguous scored)
+  where
+    wanted = case (hTitle hint, hYear hint) of
+      (Just t, Just y) -> Just (Parsed t y)
+      _ -> parseReleaseName (basenameNoExt fileName)
+    fileMinutes = (if seconds < 0 then 0 else floor seconds) `div` 60 :: Int
+    pick scored = case tiedAtBest scored of
+      Nothing -> pure Nothing
+      Just (_, [ only ]) -> pure (Just only)
+      Just (_, tied) -> do
+        fits <- filterM' within tied
+        pure $ case fits of
+          [ only ] -> Just only
+          _ -> resolveTie cPopularity tied
+    within (c, _) = do
+      d <- movieDetails api (cId c)
+      pure $ case d of
+        Right m -> mRuntime m /= 0 && abs (mRuntime m - fileMinutes) <= 15
+        Left _ -> False
+    filterM' f = fmap concat . mapM (\x -> (\keep -> [ x | keep ]) <$> f x)
+
+-- | What the folders and NFOs around a TV file say.
+data ShowHint = ShowHint
+  { sTitle :: !(Maybe Text)
+  , sYear :: !(Maybe Int)
+  , sTmdb :: !(Maybe Int)
+  , sImdb :: !(Maybe Text)
+  }
+  deriving stock (Eq, Show)
+
+data EpisodeOutcome
+  = EpisodeResolved !Int !Job !Int !Text
+  -- ^ the show's id, the job, the confidence, and how: "nfo_id",
+  -- "folder_tag", "imdb_find" or "title_year"
+  | NoEpisodeRef
+  | NoShowHint
+  | NoShowMatch !String
+  | ShowDetailsFailed !Int !String
+  | SeasonFailed !Int !Int !String
+  | EpisodeMissing !Int !Int ![Int]
+  deriving stock (Eq, Show)
+
+-- | The file's name, the whole path it is at, and its hints.
+resolveEpisode :: Api -> Text -> Text -> ShowHint -> IO EpisodeOutcome
+resolveEpisode api fileName fullPath hint = case refData of
+  Nothing -> pure NoEpisodeRef
+  Just (r, fileTitle) -> do
+    picked <- case direct of
+      Just found -> pure (Right found)
+      Nothing -> byImdbOrTitle fileTitle
+    case picked of
+      Left o -> pure o
+      Right (ident, confidence, source) -> do
+        details <- showDetails api ident
+        case details of
+          Left why -> pure (ShowDetailsFailed ident why)
+          Right series -> do
+            got <- seasonOf api ident (season r)
+            pure $ case got of
+              Left why -> SeasonFailed ident (season r) why
+              Right eps ->
+                let missing = [ e | e <- episodes r, isNothing (lookup e eps) ]
+                 in if null missing
+                      then EpisodeResolved ident (Job (sName series) (sFirstAired series) (season r) [ (e, t) | e <- episodes r, Just t <- [ lookup e eps ] ]) confidence source
+                      else EpisodeMissing ident (season r) missing
+  where
+    name = basenameNoExt fileName
+    folders = foldersOfPath fullPath
+    refData = case parseEpisodeName name of
+      Just p -> Just (ref p, titlePrefix p)
+      Nothing -> (\r -> (r, Nothing)) <$> refFromFolders folders name
+    direct = case sTmdb hint of
+      Just ident -> Just (ident, 100, "nfo_id")
+      Nothing -> (\ident -> (ident, 100, "folder_tag")) <$> tmdbTagFromFolders folders
+    byImdbOrTitle fileTitle = do
+      byImdb <- case maybe (imdbTagFromFolders folders) Just (sImdb hint) of
+        Nothing -> pure Nothing
+        Just imdb -> either (const Nothing) Just <$> findShowByImdb api imdb
+      case byImdb of
+        Just ident -> pure (Right (ident, 95, "imdb_find"))
+        Nothing -> case maybe fileTitle Just (sTitle hint) of
+          Nothing -> pure (Left NoShowHint)
+          Just raw -> do
+            let (cleaned, fromTitle) = cleanShowQuery raw
+                year = maybe (sYear hint) Just fromTitle
+            if T.null cleaned
+              then pure (Left NoShowHint)
+              else do
+                found <- searchShows api cleaned
+                pure $ case found of
+                  Left why -> Left (NoShowMatch why)
+                  Right candidates -> case pickBest cPopularity [ (c, scoreShow cleaned year Nothing c) | c <- candidates ] of
+                    Nothing -> Left (NoShowMatch "no single high-scoring match")
+                    Just (c, s) -> Right (cId c, s, "title_year")
