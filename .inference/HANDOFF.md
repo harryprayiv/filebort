@@ -77,7 +77,11 @@ Built: every verb of uniDork's binary; the pipelines `filebort movies|tv|all`; `
 
 Tested in the assistant's workspace: built from nothing on GHC 9.4.7 with no warnings; 242 tests, no failures; the whole pipeline dry, real and a second time against PostgreSQL 16, real ffprobe, and stand-ins for TMDB, subdl and fanart.tv; the flake's outputs and the module evaluated against nixpkgs.
 
-Not tried: the Nix build; the real TMDB, subdl, fanart.tv; a database uniDork made; a move across two file systems; the systemd unit and the root wrapper; the NAS; blade.
+Tried on winsmuth by Harry, 2026-12-27 12:46: `nix build -L` built it with GHC 9.12.4 and all 242 tests passed. That compiler gave ten warnings the assistant's GHC 9.4.7 does not have: `head` and `tail` are flagged as partial (`-Wx-partial`), six times in the library and four in the tests. All ten are replaced, and the build no longer makes API documentation (`doHaddock = false`, as nixtune's deck and room packages have it), because Haddock warned about quoted words in comments. Not yet built again on 9.12.4, so "no warnings" there is still to be seen.
+
+Also 12:46: the copy of uniDork's database was restored twice by accident. The second restore failed on every table with "already exists" and "duplicate key", which leaves the first restore as it was. uniDork's own database was only read. The errors list the real database's 25 tables with their columns. Compared by program with filebort's schema: the same 25 tables, and the same columns in every one. One of them shows the real TV search cache keyed with year -1, which is what filebort writes.
+
+Not tried: the real TMDB, subdl, fanart.tv; filebort reading a database uniDork made (the copy is there, the commands in C to E are not yet run); a move across two file systems; the systemd unit and the root wrapper; the NAS; blade.
 
 Changed at 12:20: `backup` counts, lists and prunes only dumps named for its own database (`NAME-YYYYmmdd-HHMMSS.dump`), so a folder shared with uniDork's dumps loses none of them. Found while writing the procedure below: uniDork's dev shell exports `UNIDORK_BACKUP_DIR`.
 
@@ -95,22 +99,33 @@ nix build -L
 ./result/bin/filebort
 ```
 
-`nix build -L` shows the 242 tests running. The last command prints the verbs.
+`nix build -L` shows the 242 tests running, and must show no line with `warning` in it. The last command prints the verbs.
 
 ### B. A copy of uniDork's database
+
+First enter uniDork's dev shell, and wait for its prompt.
 
 winsmuth:
 ```fish
 cd ~/git/uniDork
 nix develop --command fish
+```
+
+Then, in that shell:
+```fish
 echo $UNIDORK_DB_PORT
 unidork start
+dropdb --if-exists filebort_test
 pg_dump -Fc --no-owner -f /tmp/dork-for-filebort.dump dork
 createdb filebort_test
 pg_restore --no-owner -d filebort_test /tmp/dork-for-filebort.dump
+psql -At -d dork -c "select count(*) from files"
+psql -At -d filebort_test -c "select count(*) from files"
 ```
 
-`echo` must print 5434. If it prints nothing, the dev shell's settings are not loaded; enter the shell the way you usually do and carry on from `unidork start`. Everything below is run in this same shell, because it has uniDork's settings, psql, ffprobe, curl and rsync.
+`echo` must print 5434. If it prints nothing, the dev shell's settings are not loaded; enter the shell the way you usually do and carry on from `unidork start`. `pg_dump`, `createdb` and `pg_restore` print nothing when they work. The two `psql` lines must print the same number. The block starts by dropping the copy, so it can be run again without harm; uniDork's own database, `dork`, is only read.
+
+Everything below is run in this same shell, because it has uniDork's settings, psql, ffprobe, curl and rsync.
 
 Every filebort command below starts with `env UNIDORK_DB_NAME=filebort_test UNIDORK_AUTO_BACKUP=0`, so that it works on the copy and takes no backup. Do not `set -x UNIDORK_DB_NAME`: the `unidork` command reads the same variable and would follow it to the copy.
 

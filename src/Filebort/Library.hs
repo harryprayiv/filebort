@@ -27,7 +27,7 @@ import Filebort.Index
 import Filebort.Naming (isVideo)
 import Filebort.Plan (baseOf, listed, probeFile, tryIO)
 import Filebort.Stages (Config (..), effectiveMtime, statOf)
-import Filebort.Database (Store, command, commands, int, n, optInt, query, s, statement, t, txt)
+import Filebort.Database (Store, command, commands, int, lead, n, optInt, query, s, statement, t, txt)
 import Filebort.Database qualified as Store
 import Filebort.Versions
 import Filebort.VideoFacts
@@ -183,7 +183,7 @@ indexLibrary force cfg store roots = do
 -- library has its editions and versions worked out again.
 buildVersions :: Config -> Store -> IO ()
 buildVersions cfg store = do
-  tmdbs <- map (txt . head) <$> query store [] "SELECT lm.tmdb_id FROM library_movies lm JOIN files f ON f.crc32 = lm.crc32 WHERE lm.tmdb_id IS NOT NULL AND f.probe_json IS NOT NULL GROUP BY lm.tmdb_id HAVING COUNT(*) > 1 ORDER BY lm.tmdb_id"
+  tmdbs <- map (txt . lead) <$> query store [] "SELECT lm.tmdb_id FROM library_movies lm JOIN files f ON f.crc32 = lm.crc32 WHERE lm.tmdb_id IS NOT NULL AND f.probe_json IS NOT NULL GROUP BY lm.tmdb_id HAVING COUNT(*) > 1 ORDER BY lm.tmdb_id"
   cSay cfg ("[versions] " <> show (length tmdbs) <> " tmdb group(s) with multiple copies")
   statement store "DELETE FROM movie_editions"
   forM_ tmdbs $ \tmdb -> do
@@ -222,7 +222,7 @@ stampNfos dry cfg store = do
           [] -> pure (checked :: Int, changed :: Int)
           _ -> do
             c <- foldM (\acc row -> case row of [ ck, path ] -> (acc +) <$> patch (lookup (txt ck) desired) (T.unpack (txt path)); _ -> pure acc) 0 chunk
-            loop (txt (head (last chunk))) (checked + length chunk) (changed + c)
+            loop (txt (lead (last chunk))) (checked + length chunk) (changed + c)
   (checked, changed) <- loop "" 0 0
   cSay cfg ("[versions-nfo] checked " <> show checked <> " nfo(s), " <> (if dry then "would update" else "updated") <> " " <> show changed)
   where

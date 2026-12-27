@@ -33,7 +33,7 @@ import Data.Text.Encoding.Error (lenientDecode)
 import Filebort.Fetch
 import Filebort.Plan (listed, tryIO)
 import Filebort.Stages (Config (..))
-import Filebort.Database (Store, command, commands, query, s, statement, t, txt)
+import Filebort.Database (Store, command, commands, lead, query, s, statement, t, txt)
 import Filebort.Tmdb (movieUrl)
 import Nixtune.Catalog.Json (Value (..))
 import Nixtune.Catalog.Json qualified as Json
@@ -194,7 +194,7 @@ movieArtwork dry cfg net store = do
                       pure [ ("movie", txt ck, kind, destFor folder kind) | wrote ]
               _ -> pure []
             unless dry (logArt store logs)
-            loop (txt (head (last rows)))
+            loop (txt (lead (last rows)))
     loop ""
     summary dry cfg "artwork" stats
 
@@ -273,7 +273,7 @@ scanArtwork cfg store = do
         rows <- query store [ s (cLibrary cfg), t lastCk ] "SELECT lm.folder_checksum, lm.folder_path FROM library_movies lm, _in WHERE lm.folder_path IS NOT NULL AND lm.folder_path LIKE c1 || '/%' AND lm.folder_checksum > c2 ORDER BY lm.folder_checksum LIMIT 400"
         case rows of
           [] -> pure (count :: Int)
-          _ -> apply "movie" validMovieKinds [ (txt ck, T.unpack (txt f)) | [ ck, f ] <- rows ] >> loop (txt (head (last rows))) (count + length rows)
+          _ -> apply "movie" validMovieKinds [ (txt ck, T.unpack (txt f)) | [ ck, f ] <- rows ] >> loop (txt (lead (last rows))) (count + length rows)
   movies <- loop "" 0
   roots <- showRoots cfg
   apply "tv" validTvKinds [ (T.pack (show sid), dir) | (dir, sid) <- roots ]

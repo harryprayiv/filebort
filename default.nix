@@ -60,6 +60,10 @@ hp.mkDerivation {
     text
     unix
   ];
+  # No API documentation is built: nothing reads it, and Haddock
+  # warns about every quoted word in a comment that is not a name.
+  # nixtune's deck and room packages do the same.
+  doHaddock = false;
   homepage = "https://github.com/harryprayiv/filebort";
   description = "A renamer for music, movies and TV";
   license = lib.licenses.agpl3Plus;

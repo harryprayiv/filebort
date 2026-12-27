@@ -77,8 +77,10 @@ spec = describe "saying what a new file is from its sound" $ do
     it "takes the recording a release has when the sound may be either of two" $
       placedOn (choose [ album ] [ heard "a" [ "twin", "r1" ] ]) `shouldBe` [ ("a", "album", 1) ]
   describe "the tags of a file that was placed" $ do
-    let two = (release "rel" "Blue: Train" "John Coltrane" "1957-09" "Album" [] [ "aaaaaaaa-1111-2222-3333-444444444444", "r2" ]) { relMedia = [ Medium 1 2 [ Slot 2 "trk" "27e08fb0-1111-2222-3333-444444444444" "Moment's Notice" "John Coltrane" [ "art" ] ], Medium 2 5 [] ] }
-        pick = Pick two (head (relMedia two)) (head (mSlots (head (relMedia two))))
+    let two = (release "rel" "Blue: Train" "John Coltrane" "1957-09" "Album" [] [ "aaaaaaaa-1111-2222-3333-444444444444", "r2" ]) { relMedia = [ medium, Medium 2 5 [] ] }
+        slot = Slot 2 "trk" "27e08fb0-1111-2222-3333-444444444444" "Moment's Notice" "John Coltrane" [ "art" ]
+        medium = Medium 1 2 [ slot ]
+        pick = Pick two medium slot
     it "name it as Picard named it" $
       Name.named (taggedBy pick "flac") `shouldBe` Right (Name.Named [ "John Coltrane", "Blue Train (1957)" ] "01_02 [John Coltrane_Blue Train] Moment's Notice ~27e08fb0.flac")
     it "are written as Vorbis comments under Picard's names, the count apart from the number" $ do

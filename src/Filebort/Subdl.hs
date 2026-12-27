@@ -28,7 +28,7 @@ import Filebort.Fetch
 import Filebort.LocalSubs (normLang)
 import Filebort.Plan (listed, tryIO)
 import Filebort.Stages (Config (..))
-import Filebort.Database (Store, int, n, query, txt)
+import Filebort.Database (Store, int, lead, n, query, txt)
 import Filebort.Tmdb (encode)
 import Nixtune.Catalog.Json (Value (..))
 import Nixtune.Catalog.Json qualified as Json
@@ -159,7 +159,7 @@ fixSubs dry cfg net store = do
                     counts <- forM rows $ \case
                       [ _, folder, base, imdb, tmdb ] -> one (T.unpack (txt folder)) (txt base) (decodeUtf8With lenientDecode <$> imdb) (int tmdb)
                       _ -> pure 0
-                    loop (int (head (last rows))) (checked + length rows) (fetched + sum counts)
+                    loop (int (lead (last rows))) (checked + length rows) (fetched + sum counts)
           (checked, fetched) <- loop (0 :: Int) 0 0
           cSay cfg ("[subs] done (" <> show checked <> " checked, " <> show fetched <> " with missing sidecars)")
   where

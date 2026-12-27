@@ -248,9 +248,10 @@ rule OneDatabase {
     ensures: a dump uniDork took restores into a database filebort uses with no change
     ensures: files.probe_json, movies.details_json, shows.details_json and the three cache tables hold what uniDork holds there
     ensures: settings are read from the environment under uniDork's names (UNIDORK_PATH_INTAKE and the rest)
-    -- DIFFERS: the TV search cache is always keyed with year -1. uniDork
-    -- keys it with the year when a folder gave one, so a search uniDork
-    -- cached under a year is asked of TMDB once more.
+    -- The TV search cache is always keyed with year -1. uniDork's code
+    -- can key it with the year a folder gave; a row of the owner's real
+    -- database, seen 2026-12-27, is keyed (Doraemon, -1). A search
+    -- uniDork cached under a year would be asked of TMDB once more.
     -- DIFFERS: movie-rename skips a row whose path is not under the movie
     -- intake. uniDork checks that for TV only. Found here: the same
     -- bytes in both intakes share one row (the key is checksum and
@@ -561,10 +562,28 @@ rule Service {
 --   backup refused a folder with no marker, then dumped, skipped a
 --   second dump as too recent, and pruned to the number kept.
 --   repath moved 24 paths to another root and back.
+-- ON WINSMUTH, by the owner, 2026-12-27 12:46:
+--   `nix build -L`: built with GHC 9.12.4, 242 tests, 0 failures.
+--   Ten warnings there that GHC 9.4.7 does not give: `head` and `tail`
+--   flagged as partial (-Wx-partial), six in the library (Upkeep,
+--   Subdl, Library twice, Art twice) and four in the tests
+--   (IdentifySpec three, PrintSpec one). All ten replaced the same
+--   hour: Database.lead gives a row's first column; the two specs
+--   name what they took the head of. Rebuilt here from nothing on
+--   9.4.7: no warnings, 242 tests. NOT YET rebuilt on 9.12.4.
+--   Haddock also warned, about quoted words in comments. default.nix
+--   now has doHaddock = false, as nixtune's deck and room have.
+--   A dump of his real uniDork database was restored into a copy,
+--   twice by accident. The second restore was refused table by table
+--   ("already exists", "duplicate key"), which leaves the first as it
+--   was. The log names 25 tables with their columns. Compared by
+--   program with what Tables.hs makes: the same 25 tables, and the
+--   same columns in every one. No filebort verb has yet been run on
+--   that copy.
 -- NOT TRIED: the real TMDB, subdl or fanart.tv; a move across two file
--- systems (rsync); the Nix build; the GHC nixpkgs
--- builds it with; his NAS; a database uniDork made; filebort beside uniDork on
--- the same files; the service unit and the root wrapper.
+-- systems (rsync); filebort reading the database uniDork made; his
+-- NAS; filebort beside uniDork on the same files; the service unit and
+-- the root wrapper; blade.
 
 open_question ModuleNames {
     -- The movie and TV modules are Filebort.*. The seventeen music

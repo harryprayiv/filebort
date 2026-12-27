@@ -60,6 +60,7 @@ module Filebort.Database
   , txt
   , int
   , optInt
+  , lead
   ) where
 
 import Control.Exception (SomeException, throwIO, try)
@@ -110,6 +111,12 @@ txt = maybe "" (decodeUtf8With lenientDecode)
 
 int :: Maybe ByteString -> Int
 int = maybe 0 (maybe 0 (fromIntegral . fst) . B.readInteger)
+
+-- | The first column of a row. Nothing for a row with no columns.
+lead :: [Maybe ByteString] -> Maybe ByteString
+lead = \case
+  v : _ -> v
+  [] -> Nothing
 
 optInt :: Maybe ByteString -> Maybe Int
 optInt = (>>= fmap (fromIntegral . fst) . B.readInteger)
@@ -327,11 +334,7 @@ retireMissing (Store db) path = run db [ t path ] "UPDATE files SET stage = 'mis
 -- | uniDork: Tv.Rename.selectEpisodeFileIdsSql, twenty-five files at a
 -- time.
 episodeFileIds :: Store -> Int -> IO [Int]
-episodeFileIds (Store db) after = map (int . head') <$> ask db [ n after ] "SELECT DISTINCT f.file_id FROM files f JOIN episode_associations a ON a.file_id = f.file_id, _in WHERE f.stage = 'staging' AND f.media_kind = 'episode' AND f.file_id > c1::bigint ORDER BY f.file_id LIMIT 25"
-  where
-    head' r = case r of
-      v : _ -> v
-      [] -> Nothing
+episodeFileIds (Store db) after = map (int . lead) <$> ask db [ n after ] "SELECT DISTINCT f.file_id FROM files f JOIN episode_associations a ON a.file_id = f.file_id, _in WHERE f.stage = 'staging' AND f.media_kind = 'episode' AND f.file_id > c1::bigint ORDER BY f.file_id LIMIT 25"
 
 data RenamableEpisode = RenamableEpisode
   { reFile :: !Int

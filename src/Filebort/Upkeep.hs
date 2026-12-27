@@ -24,13 +24,13 @@ import Data.Ord (Down (..))
 import Data.Time.Clock (diffUTCTime, getCurrentTime)
 import Data.Time.Format (defaultTimeLocale, formatTime)
 import Filebort.Plan (listed, tryIO)
-import Filebort.Database (Store, atomically, command, int, query, s, txt)
+import Filebort.Database (Store, atomically, command, int, lead, query, s, txt)
 import Data.Text qualified as T
 import Nixtune.Catalog.Child (capture)
 import System.Directory (createDirectoryIfMissing, doesFileExist, getModificationTime, removeFile, renameFile)
 
 column :: Store -> B.ByteString -> IO [String]
-column store sql = map (T.unpack . txt . head) . filter (not . null) <$> query store [] sql
+column store sql = map (T.unpack . txt . lead) . filter (not . null) <$> query store [] sql
 
 -- | uniDork: `unidork pending`. The movie files resolve could not
 -- place, and for the doubtful ones what TMDB offered and how each
