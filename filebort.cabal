@@ -33,6 +33,7 @@ library
     Filebort.Episode
     Filebort.Fetch
     Filebort.Index
+    Filebort.Keys
     Filebort.Library
     Filebort.Subdl
     Filebort.Upkeep
