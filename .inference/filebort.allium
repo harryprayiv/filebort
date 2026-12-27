@@ -127,6 +127,7 @@ rule Step0_VerifyOnWinsmuth {
     ensures: on a copy of uniDork's real database, `filebort status` gives the counts `unidork status` gives
     ensures: on the real intake, `filebort movies --dry-run --to=move` and `filebort tv --dry-run --to=move`
              print the DRY-RUN lines uniDork prints
+    ensures: `filebort check-names` on the copy finds every renamed file's name the same (met 14:27: 18028 of 18028)
     ensures: `filebort all --dry-run` on the copy creates, moves and deletes no file
     -- HANDOFF.md has the commands. No file of his is written by any of it.
 }
@@ -229,6 +230,8 @@ rule WhatIsPorted {
              and artscan run once, after every kind
     ensures: of the orchestrator's other commands, these: pending, status, backup (--init, --list, --auto), clean-stage
     ensures: `filebort repath OLD NEW [--apply]`, which uniDork has no need of (rule Repath)
+    ensures: `filebort check-names`, which uniDork does not have (rule CheckNames)
+    ensures: `filebort keys`, which says more than `unidork secrets` (rule Keys)
     ensures: NOT PORTED, and why:
         Relang.decide           no verb of uniDork calls it; its README lists applying it as not done
         TvInteract.chooseShow   uniDork's only handler answers "none" (Tv.Resolve.batchInteract)
@@ -512,6 +515,42 @@ rule Upkeep {
     -- A database that is itself named dork still shares uniDork's names. Do not name it so.
 }
 
+rule CheckNames {
+    -- Not in uniDork. Added 2026-12-27 14:10: the owner's comparison of
+    -- the two programs' dry runs had nothing to compare, because no
+    -- download was waiting that uniDork could place.
+    when: filebort check-names [--show=N]
+    ensures: for every movie file and every episode file of stage buffer or library that the database
+             holds a proposed name and folder for, the name is worked out again from the stored probe,
+             the association and what the database holds of TMDB, with the format in force
+    ensures: it is said how many are the same, how many differ in the folder, the name or both, and up
+             to N of the differing (20 unless said) are shown with the name kept and the name now
+    ensures: nothing is written, to the database or to any file
+    -- A name that differs is not always the port's doing: the format
+    -- may have been another when the file was renamed, and TMDB's title
+    -- or year may have been fetched again since.
+}
+
+rule Keys {
+    -- Not in uniDork, whose `unidork secrets` says only whether each
+    -- key's file can be read. Added 2026-12-27 14:35. The owner: "I
+    -- remember having to declare a lot more api keys ... I think the
+    -- remaining api keys were for subs which failed constantly".
+    when: filebort keys
+    ensures: for TMDB, subdl and fanart.tv it is said where the key's file is, how many characters the
+             key has, and whether the service accepted it when asked one harmless question
+    ensures: no key is printed; a key a service repeats in its answer is replaced by [key]
+    ensures: a TMDB key of 32 hex digits is said to be the short API key and not the token needed
+    ensures: the command fails when TMDB's key is missing or refused, and only then
+    -- The keys there are: TMDB's token (needed), subdl's and
+    -- fanart.tv's (optional), and for music in nixtune's catalog the
+    -- two of AcoustID. uniDork's config has the same three for video.
+    -- uniDork's config names the subtitle key `opensubtitles` and
+    -- describes it as OpenSubtitles' key, while uniDork's code and this
+    -- program ask subdl.com. Which site the owner's key is from is not
+    -- known; `filebort keys` shows whether subdl accepts it.
+}
+
 rule Repath {
     -- Not in uniDork. A database carried from winsmuth holds paths under
     -- /home/bismuth/NAS/video; blade mounts the same share elsewhere.
@@ -589,8 +628,39 @@ rule Service {
 --   his tree had the older copy of that file. The check given for
 --   warnings (`nix build -L 2> file`) reads an empty log when Nix has
 --   nothing to build; `nix log .#filebort` is the check now.
+--   13:58: filebort read the copy of his database. `diff` of
+--   `unidork status` and `filebort status` showed only the lines
+--   allowed to differ: every count under files, movies, tv and cache
+--   the same. On the copy: 980 missing, 1438 editions, 2431 versions,
+--   20906 artwork_log rows. filebort listed no backups where uniDork
+--   listed ten: it lists only dumps named for its own database, and
+--   the copy is filebort_test (rule Upkeep). `filebort pending`
+--   listed 16 files with no association and 20 with rejected
+--   candidates; uniDork counts 20 pending review. Step0's first
+--   ensures holds. Its second and third are not yet tried.
+--   14:04: Step0's second ensures was run and proved nothing: uniDork
+--   and filebort each printed 0 DRY-RUN lines for movies and for TV.
+--   Nothing in staging has an association, and nothing is in the
+--   buffer's folders. Rule CheckNames was added for this. Built from
+--   nothing on 9.4.7: no warnings, 243 tests. On the workspace's
+--   database: 3 movies and 2 episode files checked, all the same; with
+--   a title changed in the database, each file of it shown with both
+--   names.
+--   14:27, on his copy, by the owner: check-names. Movies: 7084
+--   renamed files checked, 7084 the same, 0 differ. TV: 10944
+--   checked, 10944 the same, 0 differ. Every file uniDork renamed,
+--   18028 of them, gets from this program the folder and name uniDork
+--   gave it. The naming is proven on his library: Format, the tags of
+--   VideoFacts from a stored probe, Naming, the episode numbering.
+--   Not proven by it: probing with ffprobe, matching against TMDB,
+--   the moving of files.
+--   14:35: rule Keys added. Built from nothing on 9.4.7: no warnings,
+--   245 tests. With the stand-in services: three good keys accepted;
+--   a short TMDB key noted and refused; a wrong subdl key refused
+--   with subdl's reason and the key in it replaced; a missing
+--   fanart.tv key said to be optional; exit 1 only for TMDB's.
 -- NOT TRIED: the real TMDB, subdl or fanart.tv; a move across two file
--- systems (rsync); filebort reading the database uniDork made; his
+-- systems (rsync); the names of the real intake against uniDork's; his
 -- NAS; filebort beside uniDork on the same files; the service unit and
 -- the root wrapper; blade.
 

@@ -61,6 +61,7 @@ library
     Nixtune.Catalog.Tidy
     Nixtune.Catalog.Verdict
     Nixtune.Catalog.Walk
+    Filebort.Recheck
     Filebort.Release
     Filebort.Resolve
     Filebort.Tables

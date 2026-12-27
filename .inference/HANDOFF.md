@@ -83,7 +83,17 @@ Also 12:46: the copy of uniDork's database was restored twice by accident. The s
 
 13:04, by Harry: the copy was made again cleanly and holds what uniDork's database holds: 19072 rows in `files` in both. `unidork status` on the real database: files 19072 (staging 7 movies and 52 episodes, buffer 337, library 17696), 5895 TMDB movies, 7102 associations, 7094 library movies, 20 pending review. filebort's own `status` on the copy has not been seen yet. His build still warned about `tail` on line 16 of `test/PrintSpec.hs`: the copy in his tree was the older one (the file as delivered at 12:48 has `drop 1` there). The check the assistant gave, `nix build -L 2> file`, read an empty log from a build Nix did not need to repeat, and is replaced by `nix log` in A.
 
-Not tried: the real TMDB, subdl, fanart.tv; filebort reading a database uniDork made (the copy is there, the commands in C to E are not yet run); a move across two file systems; the systemd unit and the root wrapper; the NAS; blade.
+13:58, by Harry: section C passed. This is the first time filebort read a database uniDork made. `diff` of the two `status` outputs showed only the lines allowed to differ: every count under files, movies, tv and cache is the same in both. filebort's extra lines on the copy: 980 missing, 1438 editions, 2431 versions, 20906 artwork_log rows. filebort listed no backups where uniDork listed ten, which is the 12:20 change working: it lists only dumps named for its own database, and the copy is named `filebort_test`. `filebort pending` listed 16 files with no association and 20 with rejected candidates, and uniDork's own count of pending review is 20.
+
+14:04, by Harry: section D ran and proved nothing. uniDork and filebort each printed 0 DRY-RUN lines for movies and for TV, so neither had anything to rename or move: the files in staging have no association (they are the ones `pending` lists), and the 337 buffer rows have no folder left in the buffer. D can only say something once a download is waiting that uniDork can place.
+
+Added at 14:10 because of that: `filebort check-names`, section D2 below. It needs no new download. For every file the database says was renamed, it works the name out again and sets it beside the name uniDork kept. It writes nothing. Tried in the assistant's workspace on names filebort had made itself: all the same; with a title changed in the database: every file of that title shown with both names.
+
+14:27, by Harry: section D2 passed on the copy of his database. Movies: 7084 renamed files checked, 7084 the same, 0 differ. TV: 10944 renamed files checked, 10944 the same, 0 differ. For every one of the 18028 files uniDork renamed, filebort works out the folder and the name uniDork gave it, from the probe and the TMDB data uniDork stored. That proves the naming: the format, the tags made from a probe, the titles, the episode numbering. It does not prove the steps before it (probing a file with ffprobe, matching it to TMDB) or after it (moving files).
+
+Added at 14:35: `filebort keys`, in the section on keys below. Harry remembered declaring more keys than one, and that subtitles "failed constantly".
+
+Not tried: the real TMDB, subdl, fanart.tv (`filebort keys` asks all three); probing and matching a real download (section D, when one is waiting); a whole dry run (section E); a move across two file systems; the systemd unit and the root wrapper; the NAS; blade.
 
 Changed at 12:20: `backup` counts, lists and prunes only dumps named for its own database (`NAME-YYYYmmdd-HHMMSS.dump`), so a folder shared with uniDork's dumps loses none of them. Found while writing the procedure below: uniDork's dev shell exports `UNIDORK_BACKUP_DIR`.
 
@@ -149,7 +159,7 @@ env UNIDORK_DB_NAME=filebort_test UNIDORK_AUTO_BACKUP=0 ~/git/filebort/result/bi
 
 ### D. Does it name things as uniDork does
 
-This is the one place uniDork's real database is written: `unidork movies --dry-run` probes and resolves whatever is in the intake, as it does on any run of yours. It touches no file.
+This is the one place uniDork's real database is written: `unidork movies --dry-run` probes and resolves whatever is in the intake and retires staging rows whose file is gone, as it does on any run of yours. It touches no file.
 
 winsmuth, in that shell:
 ```fish
@@ -168,6 +178,45 @@ diff /tmp/unidork-tv-dry.txt /tmp/filebort-tv-dry.txt
 ```
 
 `diff` printing nothing means the two would do the same thing to every file. `wc -l` says how many lines were compared; if both are 0 the intake was empty and nothing was proved. Any line `diff` prints is a difference to send back: it has file names in it and no key.
+
+### D2. Does it name the whole library as uniDork named it
+
+winsmuth, in that shell:
+```fish
+env UNIDORK_DB_NAME=filebort_test UNIDORK_AUTO_BACKUP=0 ~/git/filebort/result/bin/filebort check-names > /tmp/filebort-check.txt
+grep "check-names" /tmp/filebort-check.txt
+cat /tmp/filebort-check.txt
+```
+
+The two lines `grep` prints are the result: how many renamed files were checked, how many get the same name today, how many differ. `cat` shows up to twenty differences for movies and twenty for TV, each with the name kept and the name worked out now. `--show=100` shows more.
+
+A difference is not always the port's. The format may have been another when the file was renamed, or TMDB's title for it may have been fetched again since. The two names side by side show which. Differences that follow one pattern in the technical part of the name (size, codec, bit rate, channels) are the port's to fix.
+
+### The keys
+
+filebort uses three keys for movies and TV, the same three uniDork has in `nix/config.nix` under `secrets.entries`. nixtune's catalog uses two more for music. That is all of them.
+
+| Name in `secrets/blade.yaml` | Service | What it is for | Needed | Setting |
+|---|---|---|---|---|
+| `tmdb-token` | TMDB, the long API Read Access Token | matching, NFO details, posters, logos | yes | `UNIDORK_TOKEN_TMDB` |
+| `subdl-key` | subdl.com API key | subtitles a download did not bring | no | `UNIDORK_TOKEN_SUB` |
+| `fanart-key` | fanart.tv API key | show banners | no | `UNIDORK_TOKEN_FANART` |
+| `acoustid` | AcoustID application key | naming music from its sound | for music | nixtune's catalog |
+| `acoustid-user` | AcoustID user key | the same, required by AcoustID from 2027-01-01 | for music | nixtune's catalog |
+
+On winsmuth each of uniDork's three is a file in one of two places. The new style is sops, at `/run/secrets/unidork/` as `tmdb_token`, `opensubtitles_key` and `fanart_key`. The old style is plain files in `~/.config/uniDork/` as `tmdb-token`, `sub-token` and `fanart-token`. uniDork's dev shell uses the sops file when it can read it and the plain file when it cannot.
+
+One thing to check about subtitles. uniDork's config calls the subtitle key `opensubtitles` and describes it as an OpenSubtitles key. uniDork's code, and filebort's, ask subdl.com, which is another site with its own keys. A key from OpenSubtitles is refused by subdl. If the file holds an OpenSubtitles key, every subtitle request has been refused, which would be subtitles failing constantly. `filebort keys` says whether subdl accepts the key that is there.
+
+winsmuth, in uniDork's dev shell:
+```fish
+unidork secrets
+~/git/filebort/result/bin/filebort keys
+```
+
+`unidork secrets` says where each key is read from (sops or legacy) and whether the file can be read. `filebort keys` says, for each key, where its file is, how many characters it has, and whether the service accepted it. Neither prints a key, so both outputs are safe to paste.
+
+For blade, in step 1: the three values go into `secrets/blade.yaml` under the names in the table, each on one line, the way `acoustid` was added. `hosts/blade.nix` already declares each one as soon as the file has it, and the renamer is not set up at all until `tmdb-token` is there. On blade, `sudo filebort keys` then checks them where they will be used.
 
 ### E. A whole dry run
 
@@ -208,9 +257,9 @@ By hand on blade, `sudo filebort VERB` runs any verb under the service's account
 
 - `flake.nix`, `default.nix`, `filebort.cabal`: the build.
 - `app/FilebortMain.hs`: the verbs, the pipelines, the settings.
-- `src/Filebort/`: movies and TV. `Stages` (probe, resolve, rename, sweep, move), `Library` (index, versions, nfo), `Subdl`, `Art`, `Upkeep` (pending, status, backup, repath), `Database` and `Tables` (uniDork's schema and statements), `Tmdb`, `Fetch` (curl, with keys kept off the command line), and the pure parts: `Release`, `Episode`, `Naming`, `Format`, `Resolve`, `Versions`, `Index`, `Nfo`, `Xml`, `VideoFacts`, `LocalSubs`, `Plan`.
+- `src/Filebort/`: movies and TV. `Stages` (probe, resolve, rename, sweep, move), `Library` (index, versions, nfo), `Subdl`, `Art`, `Upkeep` (pending, status, backup, repath), `Recheck` (check-names), `Keys` (keys), `Database` and `Tables` (uniDork's schema and statements), `Tmdb`, `Fetch` (curl, with keys kept off the command line), and the pure parts: `Release`, `Episode`, `Naming`, `Format`, `Resolve`, `Versions`, `Index`, `Nfo`, `Xml`, `VideoFacts`, `LocalSubs`, `Plan`.
 - `src/Nixtune/Catalog/`: the seventeen music modules, a copy of nixtune's.
-- `test/`: 242 tests.
+- `test/`: 245 tests.
 - `nix/module/filebort.nix`: `services.filebort`.
 - `.inference/filebort.allium`: the spec, the decisions, the plan, the test results.
 

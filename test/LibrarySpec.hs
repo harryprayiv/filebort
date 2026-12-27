@@ -11,6 +11,7 @@ import Data.Text qualified as T
 import Filebort.Art
 import Filebort.Fetch
 import Filebort.Index
+import Filebort.Recheck
 import Filebort.Subdl
 import Filebort.Versions
 import Test.Hspec
@@ -98,3 +99,6 @@ spec = describe "the library's stages" $ do
     it "finds a show's TMDB id in tvshow.nfo" $ do
       extractNfoTmdbId "<tvshow>\n  <title>X</title>\n  <uniqueid type=\"tmdb\" default=\"true\">\n  4589\n  </uniqueid>\n</tvshow>" `shouldBe` Just 4589
       extractNfoTmdbId "<tvshow></tvshow>" `shouldBe` Nothing
+  describe "a name worked out again, beside the name kept" $
+    it "says whether the folder, the name, both or neither differ" $
+      map (verdict ("F", "n")) [ ("F", "n"), ("G", "n"), ("F", "m"), ("G", "m") ] `shouldBe` [ Same, FolderDiffers, NameDiffers, BothDiffer ]

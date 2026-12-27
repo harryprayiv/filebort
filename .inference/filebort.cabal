@@ -1,0 +1,130 @@
+cabal-version:      3.0
+name:               filebort
+version:            0.1.0.0
+synopsis:           A renamer for music, movies and TV
+description:
+  filebort puts new media away under a library's names. Movies and TV
+  are uniDork's pipeline (github.com/harryprayiv/uniDork) ported from
+  Unison so that it runs on a small machine: probe, resolve against
+  TMDB, rename, subtitles, move, index, versions, NFOs, artwork, on
+  uniDork's database. Music is nixtune's shelving: a file is named from
+  its sound (AcoustID, MusicBrainz) and copied into the library with
+  its checksum in its name. The music modules are a library here;
+  nixtune-catalog is the program that runs them.
+license:            AGPL-3.0-or-later
+author:             Harry Pray IV
+maintainer:         harry@harryprayiv.com
+category:           Sound, Video
+build-type:         Simple
+
+common warnings
+  default-extensions: DerivingStrategies LambdaCase OverloadedStrings ScopedTypeVariables
+  ghc-options:
+    -Wall -Wcompat -Widentities -Wincomplete-record-updates
+    -Wincomplete-uni-patterns -Wmissing-export-lists
+    -Wpartial-fields -Wredundant-constraints -Wunused-packages
+
+library
+  import:           warnings
+  hs-source-dirs:   src
+  default-language: GHC2021
+  exposed-modules:
+    Filebort.Art
+    Filebort.Episode
+    Filebort.Fetch
+    Filebort.Index
+    Filebort.Keys
+    Filebort.Library
+    Filebort.Subdl
+    Filebort.Upkeep
+    Filebort.Versions
+    Filebort.Format
+    Filebort.LocalSubs
+    Filebort.Naming
+    Filebort.Nfo
+    Filebort.Plan
+    Filebort.VideoFacts
+    Filebort.Xml
+    Nixtune.Catalog.Ascii
+    Nixtune.Catalog.Ask
+    Nixtune.Catalog.Child
+    Nixtune.Catalog.Crc
+    Nixtune.Catalog.Flac
+    Nixtune.Catalog.Hear
+    Nixtune.Catalog.Identify
+    Nixtune.Catalog.Json
+    Nixtune.Catalog.Name
+    Nixtune.Catalog.Print
+    Nixtune.Catalog.Probe
+    Nixtune.Catalog.Psql
+    Nixtune.Catalog.Retag
+    Nixtune.Catalog.Shelve
+    Nixtune.Catalog.Tidy
+    Nixtune.Catalog.Verdict
+    Nixtune.Catalog.Walk
+    Filebort.Recheck
+    Filebort.Release
+    Filebort.Resolve
+    Filebort.Tables
+    Filebort.Stages
+    Filebort.Database
+    Filebort.Tmdb
+  build-depends:
+    , base             >=4.16 && <5
+    , bytestring
+    , containers
+    , array
+    , directory
+    , process
+    , text
+    , time
+    , unix
+
+executable filebort
+  import:           warnings
+  hs-source-dirs:   app
+  main-is:          FilebortMain.hs
+  default-language: GHC2021
+  ghc-options:      -threaded -rtsopts "-with-rtsopts=-M256m"
+  build-depends:
+    , base
+    , bytestring
+    , filebort
+    , text
+
+test-suite filebort-tests
+  import:           warnings
+  type:             exitcode-stdio-1.0
+  hs-source-dirs:   test
+  main-is:          FilebortTests.hs
+  default-language: GHC2021
+  ghc-options:      -threaded
+  other-modules:
+    EpisodeSpec
+    FlacSpec
+    IdentifySpec
+    JsonSpec
+    LibrarySpec
+    NameSpec
+    NamingSpec
+    NfoSpec
+    PlanSpec
+    PrintSpec
+    ProbeSpec
+    PsqlSpec
+    ReleaseSpec
+    RetagSpec
+    ShelveSpec
+    TidySpec
+    VerdictSpec
+    WalkSpec
+  build-depends:
+    , base
+    , bytestring
+    , containers
+    , directory
+    , filebort
+    , hspec       >=2.10 && <2.12
+    , QuickCheck  >=2.14 && <2.18
+    , text
+    , unix

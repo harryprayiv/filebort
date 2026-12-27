@@ -16,8 +16,10 @@ import Data.Text (Text)
 import Data.Text qualified as T
 import Filebort.Art
 import Filebort.Fetch (Net (..))
+import Filebort.Keys
 import Filebort.Library
 import Filebort.Plan
+import Filebort.Recheck (checkNames)
 import Filebort.Stages
 import Filebort.Database qualified as Store
 import Filebort.Subdl (fetchMissing, fixSubs)
@@ -59,6 +61,9 @@ usage =
     , "    sweep-stage               retire staging rows whose file is gone"
     , "    clean-stage               empty probe_cache, so the next probe reads every file again"
     , "    repath /OLD /NEW [--apply]   move every path in the database from one root to another"
+    , "    check-names [--show=N]    work out again the name of every file already renamed, and set it"
+    , "                              beside the name it was given; nothing is written"
+    , "    keys                      is each key there, and does its service accept it; no key is printed"
     , "    pending                   the movie files resolve could not place, with what TMDB offered"
     , "    status                    counts of files by stage, movies, shows, caches, and the backups"
     , "    backup [--init|--list|--auto]   dump the database into UNIDORK_BACKUP_DIR (pg_dump -Fc)"
@@ -161,6 +166,45 @@ keyFile name fallback = do
         Right bytes | key <- T.strip (T.pack (B.unpack bytes)), not (T.null key) -> Just key
         _ -> Nothing)
 
+-- | What is where a key's file should be.
+keyFound :: String -> Maybe FilePath -> IO Found
+keyFound name fallback = do
+  path <- maybe fallback Just <$> lookupEnv name
+  case path of
+    Nothing -> pure NotSet
+    Just file -> do
+      read' <- try (B.readFile file) :: IO (Either IOException B.ByteString)
+      pure $ case read' of
+        Left why -> NoFile file (show why)
+        Right bytes -> let key = T.strip (T.pack (B.unpack bytes)) in if T.null key then Empty file else Key file key
+
+-- | `filebort keys`: each key looked at and tried against its service.
+-- Fails when TMDB's, the one key nothing works without, is not accepted.
+keys :: IO ()
+keys = do
+  n <- net
+  home <- envOr "HOME" "/var/empty"
+  let one label name fallback needed note try' = do
+        found <- keyFound name fallback
+        putStrLn (label <> "  (" <> name <> ")")
+        case found of
+          NotSet -> False <$ putStrLn ("  not set" <> without)
+          NoFile file why -> False <$ putStrLn ("  " <> file <> ": cannot be read (" <> why <> ")" <> without)
+          Empty file -> False <$ putStrLn ("  " <> file <> ": the file is empty" <> without)
+          Key file key -> do
+            putStrLn ("  " <> file <> ": " <> show (T.length key) <> " characters")
+            mapM_ (putStrLn . ("  NOTE: " <>)) (note key)
+            answer <- try' n key
+            case answer of
+              Accepted -> True <$ putStrLn "  accepted by the service"
+              Refused why -> False <$ putStrLn ("  REFUSED by the service: " <> why)
+        where
+          without = if needed then ". Nothing can be matched without it." else ". " <> label <> " is optional."
+  tmdbOk <- one "TMDB" "UNIDORK_TOKEN_TMDB" Nothing True (maybe [] pure . tmdbShape) tryTmdb
+  _ <- one "subdl" "UNIDORK_TOKEN_SUB" Nothing False (const []) trySubdl
+  _ <- one "fanart.tv" "UNIDORK_TOKEN_FANART" (Just (home <> "/.config/uniDork/fanart-token")) False (const []) tryFanart
+  unless tmdbOk exitFailure
+
 net :: IO Net
 net = do
   home <- envOr "HOME" "/var/empty"
@@ -197,6 +241,8 @@ verb name rest = case name of
     [ from, to ] | "/" `isPrefixOf` from, "/" `isPrefixOf` to -> withStore True (\st -> repath ("--apply" `elem` rest) putStrLn st (strip from) (strip to))
     _ -> failed "usage: filebort repath /OLD/ROOT /NEW/ROOT [--apply]"
   "clean-stage" -> putStrLn "[clean-stage] truncating probe_cache" >> withStore True (`Store.statement` "TRUNCATE probe_cache") >> putStrLn "[clean-stage] done (files and associations left intact)"
+  "check-names" -> staged (\c st -> checkNames c st (fromMaybe 20 (listToMaybe [ k | f <- rest, Just v <- [ dropPrefix "--show=" f ], Just k <- [ readNat v ] ])))
+  "keys" -> keys
   "pending" -> withStore True (pending putStrLn)
   "status" -> withStore True (status putStrLn) >> putStrLn "=== backups ===" >> backup >>= maybe (putStrLn "  (UNIDORK_BACKUP_DIR is not set)") (backupList (putStrLn . ("  " <>)))
   "backup" -> backup >>= \case
@@ -233,6 +279,7 @@ verb name rest = case name of
     dry = "--dry-run" `elem` rest
     folder = listToMaybe (filter (not . ("--" `isPrefixOf`)) rest)
     staged act = config >>= \c -> withStore True (act c)
+    dropPrefix pre f = if pre `isPrefixOf` f then Just (drop (length pre) f) else Nothing
     readNat t = if not (null t) && all (`elem` ['0' .. '9']) t && length t < 10 then Just (read t :: Int) else Nothing
 
 -- | The stages of a pipeline, in uniDork's order: its id, whether it
