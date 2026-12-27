@@ -19,7 +19,7 @@ module Filebort.Upkeep
 
 import Control.Monad (forM, forM_, unless, when)
 import Data.ByteString.Char8 qualified as B
-import Data.List (isSuffixOf, sortOn)
+import Data.List (isPrefixOf, isSuffixOf, sortOn)
 import Data.Ord (Down (..))
 import Data.Time.Clock (diffUTCTime, getCurrentTime)
 import Data.Time.Format (defaultTimeLocale, formatTime)
@@ -85,7 +85,9 @@ backupInit say b = do
 
 dumps :: Backup -> IO [FilePath]
 dumps b = do
-  names <- filter (".dump" `isSuffixOf`) <$> listed (bDir b)
+  -- only this database's own: a folder shared with another program's
+  -- dumps (uniDork's, named dork-...) is neither counted nor pruned
+  names <- filter (\name -> ".dump" `isSuffixOf` name && (bDatabase b <> "-") `isPrefixOf` name) <$> listed (bDir b)
   timed <- forM names (\name -> (,) name . either (const Nothing) Just <$> tryIO (getModificationTime (bDir b <> "/" <> name)))
   pure [ bDir b <> "/" <> name | (name, _) <- sortOn (Down . snd) timed ]
 

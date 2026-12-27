@@ -1,0 +1,203 @@
+# filebort handoff
+
+Written 2026-12-27. The spec is `.inference/filebort.allium`; its DIRECTION section holds the same decisions and plan as this file, and the two must be changed together.
+
+## What filebort is
+
+filebort is a renamer for downloads: movies, TV and music. It names each file, puts it in the library, keeps a database of what it knows, and fetches the metadata the players read. Movies and TV are made ready for Kodi. Music is made ready for nixtune.
+
+It is a repository of its own, `~/git/filebort`, in Haskell, built with Nix, under the AGPL version 3 or later.
+
+## What Harry decided (2026-12-27)
+
+These are his decisions, in his words where quoted. They are not to be reopened without him.
+
+1. The name is filebort. "I am calling it filebort and it is a completely seperate repo from nixtune."
+2. It stays separate until it works, then nixtune pulls it in. "it obviously needs to live in a seperate place until I can fold it in (once it works properly)." "it seems like filebort needs to be a package that is pulled into nixtune eventually."
+3. The goal. "I want all of the functionality from unidork as an always running service (complete with movie and TV database with metadata that I arrived at through thorough testing of unidork) combined with all of the renaming and metadata scraping and music database and organization stuff from nixtune."
+4. What it is for. "a renamer for all of my downloads that does both movies and music and tv and then integrates them with my media players (Kodi and Nixtune respectively) in a nixy determinstic way."
+5. nixtune works both ways. "I want nixtune to be it's own thing that people can use with their own bare files on a thumb drive and it will populate a nixtune style library of those OR they can have this filebort module running on a seperate machine like I do with the extra features that would offer."
+6. Free software for anyone. "All FOSS, all agpl 3, all possible for others to use on their own setups."
+7. The worry to design against. "I fear we are making it harder to use if we don't fold this in correctly."
+8. Nothing changes on blade yet. `blade.nix` is for neoblade-config, and he moves it himself "once this is tested thoroughly".
+9. From earlier the same day: the music renaming built in nixtune must not be broken, and blade is the machine this runs on, so that uniDork no longer has to run on winsmuth.
+
+## The plan (proposed by the assistant, his to overrule)
+
+### Roles
+
+filebort is the librarian. nixtune and Kodi are the players. The librarian names files, keeps the databases and fetches metadata. A player plays what the librarian has put in order.
+
+That gives one direction of dependency: nixtune depends on filebort, as a flake input pinned by nixtune's lock file. Someone who wants nixtune imports nixtune alone and filebort comes with it. Someone who wants only movies and TV for Kodi imports filebort alone. Nobody has to wire two repositories together by hand.
+
+The movie pipeline and the music pipeline share tools (the JSON reader, the runner of child programs, psql, CRC-32, the walk) and conventions (the checksum in the name, a dry run before anything is written, PostgreSQL, keys handed over as systemd credentials). They share no naming logic. One repository buys one service definition and one set of conventions. It does not buy much shared code, and nobody should expect it to.
+
+### Always running
+
+For movies and TV, "always running" is a systemd timer that starts `filebort all`. systemd never starts a run while the last is still going. A download queue gains nothing from a program that never exits: there is no inotify over NFS, so such a program would poll, which is what the timer does, and every run then starts clean. The music catalog stays a resident program, because it paces itself over days against the machine's load.
+
+### Databases
+
+Two databases on one PostgreSQL server. The movie and TV database keeps uniDork's tables unchanged, so a dump of uniDork's database restores into it as it is. The music catalog's database on blade is not migrated, renamed or merged.
+
+### Steps and gates
+
+A step is not started until the gate before it is passed.
+
+**Step 0. Verify on winsmuth.** Commands are below. Gate: on a copy of uniDork's real database filebort reports uniDork's counts, on the real intake it prints the DRY-RUN lines uniDork prints, and a whole dry run touches no file.
+
+**Step 1. Movies and TV on blade.** filebort becomes a flake input of neoblade-config, its module is imported for blade, `hosts/blade.nix` goes in, uniDork's dump is restored on blade, `filebort repath` moves the stored paths to `/srv/video`, and dry runs are read. Then `dryRun = false` and a schedule, and uniDork on winsmuth is stopped in the same change. The two must never write the same folders. Gate: scheduled runs with no FAILED line for as long as Harry wants to watch.
+
+**Step 2. The music catalog moves into filebort.** `packages/nixtune-catalog` moves from nixtune as files with no edit: modules, program, tests, `nix/module/catalog.nix`, spec. The program is still `nixtune-catalog`, the service still `services.nixtune-catalog`, the database and metrics keep their names. This also needs the naming of music from its sound (nixtune, 2026-12-25) to have run on blade to his satisfaction first. Gate: blade's catalog built from filebort passes its 307 tests and `nixtune-catalog status` gives the same counts before and after.
+
+**Step 3. nixtune takes filebort.** nixtune's flake gets filebort as an input, nixtune's `nixosModules.catalog` becomes filebort's, and `packages/nixtune-catalog` is removed from nixtune. Two complete example configurations are written: one machine (the player keeps the catalog, its roots are the thumb drive, nothing is put away), and a librarian elsewhere (filebort keeps the catalog and the video, players ask it).
+
+**Step 4. One front door.** One module with a video part and a music part, one program with `filebort music ...`, settings named for filebort and not uniDork, Harry's own defaults (subtitle languages en, es, th; the name formats) turned into options with neutral defaults, a README and a LICENSE file, and optionally telling Kodi to scan after a move. This step renames and adds no behaviour, which is why it is last.
+
+### The rule until step 2
+
+There are two copies of the seventeen music modules: nixtune's and filebort's. nixtune's is the one that runs. A fix to the music renaming is made in nixtune and copied to filebort, never the other way.
+
+### Risks, plainly
+
+- Step 2 moves a catalog that works. It is done as a move of files with no edits so that anything that breaks is the build wiring and not the behaviour.
+- filebort has never talked to the real TMDB, subdl or fanart.tv, has never been built by Nix, and has never read a database uniDork made. Step 0 is where all three are found out.
+- The settings are named `UNIDORK_*`. That is right while uniDork's dev shell is what sets them, and wrong for anyone else. Step 4.
+- A nixtune by itself keeps its catalog in PostgreSQL on the player, and a database wears an SD card. That cost exists today and where filebort lives does not change it.
+
+### Open questions for Harry
+
+1. Thumb drive: are the files catalogued where they are, with the drive never written to, or copied into a library under nixtune's names? The plan assumes the first.
+2. Kodi: are the NFOs and artwork beside each video enough, or should filebort also tell Kodi to scan?
+3. Timer or resident program for movies and TV? The plan assumes a timer.
+
+## State on 2026-12-27
+
+Built: every verb of uniDork's binary; the pipelines `filebort movies|tv|all`; `pending`, `status`, `backup`, `clean-stage`, `repath`; the NixOS module `services.filebort`; the flake. The seventeen music modules are here as a library with their tests. No filebort verb puts music away: that stage works against the music catalog's database.
+
+Tested in the assistant's workspace: built from nothing on GHC 9.4.7 with no warnings; 242 tests, no failures; the whole pipeline dry, real and a second time against PostgreSQL 16, real ffprobe, and stand-ins for TMDB, subdl and fanart.tv; the flake's outputs and the module evaluated against nixpkgs.
+
+Not tried: the Nix build; the real TMDB, subdl, fanart.tv; a database uniDork made; a move across two file systems; the systemd unit and the root wrapper; the NAS; blade.
+
+Changed at 12:20: `backup` counts, lists and prunes only dumps named for its own database (`NAME-YYYYmmdd-HHMMSS.dump`), so a folder shared with uniDork's dumps loses none of them. Found while writing the procedure below: uniDork's dev shell exports `UNIDORK_BACKUP_DIR`.
+
+## Step 0: test it on winsmuth
+
+Nothing here writes to a video, the library or uniDork's own database, with one exception that is named where it happens.
+
+### A. Build
+
+winsmuth:
+```fish
+cd ~/git/filebort
+git add --intent-to-add .
+nix build -L
+./result/bin/filebort
+```
+
+`nix build -L` shows the 242 tests running. The last command prints the verbs.
+
+### B. A copy of uniDork's database
+
+winsmuth:
+```fish
+cd ~/git/uniDork
+nix develop --command fish
+echo $UNIDORK_DB_PORT
+unidork start
+pg_dump -Fc --no-owner -f /tmp/dork-for-filebort.dump dork
+createdb filebort_test
+pg_restore --no-owner -d filebort_test /tmp/dork-for-filebort.dump
+```
+
+`echo` must print 5434. If it prints nothing, the dev shell's settings are not loaded; enter the shell the way you usually do and carry on from `unidork start`. Everything below is run in this same shell, because it has uniDork's settings, psql, ffprobe, curl and rsync.
+
+Every filebort command below starts with `env UNIDORK_DB_NAME=filebort_test UNIDORK_AUTO_BACKUP=0`, so that it works on the copy and takes no backup. Do not `set -x UNIDORK_DB_NAME`: the `unidork` command reads the same variable and would follow it to the copy.
+
+### C. Does it read uniDork's data
+
+winsmuth, in that shell:
+```fish
+unidork status
+env UNIDORK_DB_NAME=filebort_test UNIDORK_AUTO_BACKUP=0 ~/git/filebort/result/bin/filebort db-init
+env UNIDORK_DB_NAME=filebort_test UNIDORK_AUTO_BACKUP=0 ~/git/filebort/result/bin/filebort status
+env UNIDORK_DB_NAME=filebort_test UNIDORK_AUTO_BACKUP=0 ~/git/filebort/result/bin/filebort pending
+```
+
+The counts under files, movies, tv and cache must be the same in both `status` outputs. filebort prints a few lines uniDork does not (missing, editions, versions, artwork_log).
+
+### D. Does it name things as uniDork does
+
+This is the one place uniDork's real database is written: `unidork movies --dry-run` probes and resolves whatever is in the intake, as it does on any run of yours. It touches no file.
+
+winsmuth, in that shell:
+```fish
+unidork movies --dry-run --to=move > /tmp/unidork-movies.txt
+env UNIDORK_DB_NAME=filebort_test UNIDORK_AUTO_BACKUP=0 ~/git/filebort/result/bin/filebort movies --dry-run --to=move > /tmp/filebort-movies.txt
+grep DRY-RUN /tmp/unidork-movies.txt | sort > /tmp/unidork-movies-dry.txt
+grep DRY-RUN /tmp/filebort-movies.txt | sort > /tmp/filebort-movies-dry.txt
+wc -l /tmp/unidork-movies-dry.txt /tmp/filebort-movies-dry.txt
+diff /tmp/unidork-movies-dry.txt /tmp/filebort-movies-dry.txt
+unidork tv --dry-run --to=move > /tmp/unidork-tv.txt
+env UNIDORK_DB_NAME=filebort_test UNIDORK_AUTO_BACKUP=0 ~/git/filebort/result/bin/filebort tv --dry-run --to=move > /tmp/filebort-tv.txt
+grep DRY-RUN /tmp/unidork-tv.txt | sort > /tmp/unidork-tv-dry.txt
+grep DRY-RUN /tmp/filebort-tv.txt | sort > /tmp/filebort-tv-dry.txt
+wc -l /tmp/unidork-tv-dry.txt /tmp/filebort-tv-dry.txt
+diff /tmp/unidork-tv-dry.txt /tmp/filebort-tv-dry.txt
+```
+
+`diff` printing nothing means the two would do the same thing to every file. `wc -l` says how many lines were compared; if both are 0 the intake was empty and nothing was proved. Any line `diff` prints is a difference to send back: it has file names in it and no key.
+
+### E. A whole dry run
+
+winsmuth, in that shell:
+```fish
+env UNIDORK_DB_NAME=filebort_test UNIDORK_AUTO_BACKUP=0 ~/git/filebort/result/bin/filebort all --dry-run > /tmp/filebort-all.txt
+grep -c -E "RENAMED|promoted ->|  updated:" /tmp/filebort-all.txt
+grep -E "FAILED|ERROR|REFUSED" /tmp/filebort-all.txt
+tail -n 4 /tmp/filebort-all.txt
+```
+
+The first `grep` must print 0: no file renamed, moved or rewritten. The second lists anything that went wrong. This run asks the real TMDB and, for show banners, fanart.tv. The index stage hashes every library folder the database does not already have with a checksum, which on a copy of your database should be few; if it starts hashing the whole library, stop it with Ctrl-C and send the `[index]` lines.
+
+### F. Clean up
+
+winsmuth, in that shell:
+```fish
+dropdb filebort_test
+rm /tmp/dork-for-filebort.dump
+```
+
+## Step 1: run it on blade (after step 0 passes)
+
+In neoblade-config, in this order, all by Harry:
+
+1. Add filebort as a flake input and import `filebort.nixosModules.default` for blade. Without the import, `services.filebort` in `hosts/blade.nix` does not exist and blade does not evaluate.
+2. Put TMDB's v4 read access token in `secrets/blade.yaml` as `tmdb-token`. `subdl-key` and `fanart-key` are optional.
+3. Put `blade.nix` in `hosts/`. It mounts `/volume2/video` at `/srv/video` read-write, sets the six folders, and leaves `dryRun` on with no schedule.
+4. On the NAS, give blade's address Read/Write on the video share's NFS rule, and make sure the `filebort` account can write there.
+5. Build and boot blade.
+6. On winsmuth, take a fresh dump of uniDork's database; on blade, restore it into the `filebort` database before the first run, then `sudo filebort repath /home/bismuth/NAS/video /srv/video` to count and the same with `--apply` to move the paths.
+7. `sudo systemctl start filebort.service` and read `journalctl -u filebort.service`. That is a dry run.
+8. When it reads right: stop uniDork on winsmuth, set `dryRun = false` and a `schedule` in `hosts/blade.nix`, rebuild.
+
+By hand on blade, `sudo filebort VERB` runs any verb under the service's account with its settings and keys: `sudo filebort status`, `sudo filebort pending`, `sudo filebort movie-assign FILE_ID TMDB_ID`.
+
+## Where things are
+
+- `flake.nix`, `default.nix`, `filebort.cabal`: the build.
+- `app/FilebortMain.hs`: the verbs, the pipelines, the settings.
+- `src/Filebort/`: movies and TV. `Stages` (probe, resolve, rename, sweep, move), `Library` (index, versions, nfo), `Subdl`, `Art`, `Upkeep` (pending, status, backup, repath), `Database` and `Tables` (uniDork's schema and statements), `Tmdb`, `Fetch` (curl, with keys kept off the command line), and the pure parts: `Release`, `Episode`, `Naming`, `Format`, `Resolve`, `Versions`, `Index`, `Nfo`, `Xml`, `VideoFacts`, `LocalSubs`, `Plan`.
+- `src/Nixtune/Catalog/`: the seventeen music modules, a copy of nixtune's.
+- `test/`: 242 tests.
+- `nix/module/filebort.nix`: `services.filebort`.
+- `.inference/filebort.allium`: the spec, the decisions, the plan, the test results.
+
+## Standing rules for whoever works on this next
+
+- Never commit, push or write in any of Harry's repositories. Deliver files to him.
+- No key on a command line, in the journal or in the database. Verification commands must print no secret.
+- Commands are for fish, labelled by machine, in order, with no wildcards, loops, shell variables or nested quoting, and with no program assumed to be installed.
+- Code is delivered as file cards, one batch per destination folder, with the file-to-folder list in the message. Allium and markdown go as files.
+- Every delivery says how to build and run it, what moved or went away, and what was and was not tested; the spec is updated in the same reply.
+- No warnings in a build. No two source files with one name.
