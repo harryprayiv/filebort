@@ -11,6 +11,7 @@ import Data.Text qualified as T
 import Filebort.Art
 import Filebort.Fetch
 import Filebort.Index
+import Filebort.Keys
 import Filebort.Recheck
 import Filebort.Subdl
 import Filebort.Versions
@@ -102,3 +103,10 @@ spec = describe "the library's stages" $ do
   describe "a name worked out again, beside the name kept" $
     it "says whether the folder, the name, both or neither differ" $
       map (verdict ("F", "n")) [ ("F", "n"), ("G", "n"), ("F", "m"), ("G", "m") ] `shouldBe` [ Same, FolderDiffers, NameDiffers, BothDiffer ]
+  describe "trying a key" $ do
+    it "knows TMDB's short API key from the long token filebort needs" $ do
+      fmap (take 22) (tmdbShape "0123456789abcdef0123456789ABCDEF") `shouldBe` Just "this is 32 hex digits,"
+      tmdbShape "eyJhbGciOiJIUzI1NiJ9.eyJhdWQiOiJ4In0.sig" `shouldBe` Nothing
+    it "reads subdl's yes, its no with the reason it gives, and an answer that is not subdl's" $
+      map subdlAnswer [ "{\"status\":true,\"subtitles\":[]}", "{\"status\":false,\"error\":\"Invalid api key\"}", "{\"status\":false}", "<html>", "{}" ]
+        `shouldBe` [ Accepted, Refused "Invalid api key", Refused "subdl said no and gave no reason", Refused "the answer was not JSON", Refused "the answer has no status, so it is not subdl's" ]
