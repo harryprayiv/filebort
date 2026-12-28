@@ -9,7 +9,8 @@ import Filebort.Naming (Movie (..))
 import Filebort.Plan
 import Filebort.Release (Candidate (..))
 import Filebort.Resolve
-import Filebort.Tmdb (Api (..), Series (..))
+import Filebort.Tmdb (Api (..), Kept (..), Series (..), candidatesFrom, envelope, keptSearch)
+import Nixtune.Catalog.Crc (crcOfFile, crcOfFileWith)
 import System.Directory
 import Test.Hspec
 
@@ -140,3 +141,45 @@ spec = describe "planning a rename" $ do
     a `shouldBe` "the intake, " <> d <> "/nowhere, is not there"
     Left b <- planMovies o (tmdb asked) "{ny}" (d <> "/in") (d <> "/buf")
     b `shouldBe` "the movie format must contain '/' separating the folder's format from the file's"
+
+  it "says how a long read is going: how much, of how much, and how fast" $ do
+    readingLine 4402341478 1288490188 0 30 `shouldBe` "   read: 1.2 GB of 4.1 GB, 41.0 MB/s"
+    readingLine 4402341478 1288490188 1288490188 30 `shouldBe` "   read: 1.2 GB of 4.1 GB, 0.0 MB/s"
+    readingLine 0 524288 0 30 `shouldBe` "   read: 0.0 GB of 0.0 GB, 0.0 MB/s"
+    checksumLine "3f2a9c01" 4402341478 97 `shouldBe` "   checksum: 3F2A9C01, 4.1 GB read in 97 s"
+
+  it "tells a caller how far a checksum's read has got, and gives the same checksum" $ withRig "sofar" $ \(d, _, _, _) -> do
+    B.writeFile (d <> "/nine") "123456789"
+    seen <- newIORef []
+    r <- crcOfFileWith (\n -> modifyIORef' seen (n :)) (d <> "/nine")
+    r `shouldBe` Right "cbf43926"
+    readIORef seen `shouldReturn` [ 9 ]
+    crcOfFile (d <> "/nine") `shouldReturn` Right "cbf43926"
+
+  it "says nothing about a read that is over before the first interval" $ withRig "quick" $ \(d, _, _, _) -> do
+    B.writeFile (d <> "/nine") "123456789"
+    said <- newIORef []
+    r <- checksumSaying 30 (\l -> modifyIORef' said (l :)) (d <> "/nine")
+    r `shouldBe` Right "cbf43926"
+    readIORef said `shouldReturn` []
+
+  it "reads a search as uniDork keeps it, inside its envelope, and as TMDB gives it" $ do
+    let bare = "{\"page\":1,\"results\":[{\"id\":603,\"title\":\"The Matrix\",\"original_title\":\"The Matrix\",\"release_date\":\"1999-03-31\",\"popularity\":80.5}]}"
+        kept = "{\"key\":\"The Matrix\",\"response\":{\"results\":[{\"id\":603,\"title\":\"The Matrix\",\"original_title\":\"The Matrix\",\"original_language\":\"en\",\"release_date\":\"1999-03-31\",\"popularity\":80.5,\"overview\":\"\"}]}}"
+    candidatesFrom bare `shouldBe` Right [ Candidate 603 "The Matrix" "The Matrix" "1999-03-31" 80.5 ]
+    candidatesFrom kept `shouldBe` candidatesFrom bare
+    candidatesFrom "{\"key\":\"Nothing Like It\",\"response\":{\"results\":[]}}" `shouldBe` Right []
+    keptSearch kept `shouldBe` KeptAnswer
+    keptSearch bare `shouldBe` KeptAnswer
+
+  it "tells a kept failure from a row that holds nothing it can read" $ do
+    keptSearch "{\"key\":\"X\",\"error\":\"TMDB said 504\"}" `shouldBe` KeptFailure "TMDB said 504"
+    keptSearch "{\"key\":\"X\"}" `shouldBe` KeptNothing
+    keptSearch "{\"status_code\":7,\"status_message\":\"Invalid API key\"}" `shouldBe` KeptNothing
+    keptSearch "not json" `shouldBe` KeptNothing
+
+  it "keeps a search in uniDork's envelope, TMDB's body untouched inside it" $ do
+    let body = "{\"page\":1,\"results\":[{\"id\":603,\"title\":\"The Matrix\",\"original_title\":\"The Matrix\",\"release_date\":\"1999-03-31\",\"popularity\":80.5}]}"
+    envelope "The \"Matrix\"" body `shouldBe` "{\"key\":\"The \\\"Matrix\\\"\",\"response\":" <> body <> "}"
+    candidatesFrom (envelope "Zat\244ichi" body) `shouldBe` candidatesFrom body
+    keptSearch (envelope "The Matrix" body) `shouldBe` KeptAnswer

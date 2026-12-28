@@ -55,7 +55,7 @@ import Filebort.Episode (ParsedEpisode (..), Ref (..), parseEpisodeName)
 import Filebort.LocalSubs (harvestLocal, normLang)
 import Filebort.Naming
 import Filebort.Nfo
-import Filebort.Plan (baseOf, collectEpisodes, collectMovies, listed, movieHint, parentOf, probeFile, showHint, tryIO)
+import Filebort.Plan (baseOf, collectEpisodes, collectMovies, listed, movieHint, parentOf, probeFileSaying, showHint, tryIO)
 import Filebort.Release (Candidate (..), scoreThreshold)
 import Filebort.Resolve
 import Filebort.Database (EpisodeRow (..), Identity (..), MovieRow (..), Renamable (..), RenamableEpisode (..), Store)
@@ -118,7 +118,7 @@ probing cfg store label stage root collect keep = do
       cSay cfg ("[" <> label <> "] to probe: " <> show (length work) <> " (" <> u (gigabytes (sum (map fst work))) <> "), cached: " <> show (length videos - length work))
       forM_ work $ \(_, video) -> do
         cSay cfg ("  start: " <> baseOf video)
-        facts <- probeFile (cFfprobe cfg) video
+        facts <- probeFileSaying (cSay cfg) (cFfprobe cfg) video
         case facts of
           Left why -> cSay cfg ("   FAIL: " <> baseOf video <> "  " <> why)
           Right p -> do

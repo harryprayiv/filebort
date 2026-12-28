@@ -25,6 +25,13 @@ import Filebort.Database qualified as Store
 import Filebort.Subdl (fetchMissing, fixSubs)
 import Filebort.Tmdb (Raw, apiFrom, live)
 import Filebort.Upkeep
+import GHC.IO.Encoding (setFileSystemEncoding, setLocaleEncoding, utf8)
+import Nixtune.Catalog.Api qualified as Api
+import Nixtune.Catalog.Catalog qualified as Catalog
+import Nixtune.Catalog.Machine (describe, survey)
+import Nixtune.Catalog.Settings (Command (..))
+import Nixtune.Catalog.Settings qualified as Settings
+import Nixtune.Catalog.Verify qualified as Verify
 import System.Environment (getArgs, lookupEnv)
 import System.Exit (exitFailure)
 import System.IO (BufferMode (..), hPutStrLn, hSetBuffering, stderr, stdout)
@@ -37,7 +44,10 @@ tvFormat = "{ny}/Season {s00}/{n} - S{s00}E{e00} - {t} [{vc}_{bitdepth}b_{resolu
 usage :: String
 usage =
   unlines
-    [ "filebort movies|tv|all  --list | --dry-run | --apply  [--from=ID] [--to=ID] [--only=ID,ID] [--skip=ID,ID]"
+    [ "filebort music VERB [options]   the music library: run, status, shelved, suspects, check, names, tidy, api and the rest"
+    , "    `filebort music` with no verb lists them all with their options"
+    , ""
+    , "filebort movies|tv|all  --list | --dry-run | --apply  [--from=ID] [--to=ID] [--only=ID,ID] [--skip=ID,ID]"
     , "    movies: probe resolve rename sweep subs move index versions nfo artwork artscan"
     , "    tv:     probe resolve rename sweep move artwork artscan"
     , "    --dry-run runs every stage, and those marked ! in --list touch no file"
@@ -358,6 +368,38 @@ plan' kind rest = case flagsOf rest of
         either failed (const (pure ())) done
       (_, i, b, tk) -> failed (unwords [ why | Left why <- [ i, b, tk ] ])
 
+-- | `filebort music ...`: the music side. It is nixtune's catalog,
+-- whole: the library kept as a database, new music named from its
+-- sound and put away, every file checked against its tags, and the
+-- answers a player's page asks for. The verbs and their flags are the
+-- catalog's (Nixtune.Catalog.Settings says them all).
+music :: [String] -> IO ()
+music args = do
+  -- File names are UTF-8 whatever the unit's locale says. Without this
+  -- a name outside ASCII could not be passed to ffprobe from a service
+  -- started with LANG unset.
+  setFileSystemEncoding utf8
+  setLocaleEncoding utf8
+  case Settings.parse args of
+    Left problem -> hPutStrLn stderr problem >> exitFailure
+    Right (Run s) -> Catalog.serve s
+    Right (Plan rs) -> survey rs >>= mapM_ putStrLn . describe
+    Right (Status s) -> Catalog.status s
+    Right (Want s w) -> Catalog.want s w
+    Right (Api s) -> Api.answer s
+    Right (Sound s file) -> Catalog.hear s file
+    Right (Check s file) -> Verify.check s file
+    Right (AlbumOf s file) -> Verify.albumOf s file
+    Right (Suspects s) -> Verify.suspects s
+    Right (Albums s word) -> Verify.albumsLike s word
+    Right (Copies s word) -> Verify.copiesLike s word
+    Right (Keys s word) -> Verify.keysLike s word
+    Right (Shelved s) -> Catalog.shelved s
+    Right (Names s) -> Catalog.names s
+    Right (Tidy s) -> Catalog.tidy s
+    Right (Untidy s) -> Catalog.untidy s
+    Right (Relist s) -> Catalog.relist s
+
 main :: IO ()
 main = do
   hSetBuffering stdout LineBuffering
@@ -366,6 +408,7 @@ main = do
     [] -> putStr usage
     [ h ] | h `elem` [ "help", "--help", "-h" ] -> putStr usage
     "plan" : kind : rest | kind `elem` [ "movies", "tv" ] -> plan' kind rest
+    "music" : rest -> music rest
     "movies" : flags -> pipeline [ "movies" ] flags
     "tv" : flags -> pipeline [ "tv" ] flags
     "all" : flags -> pipeline [ "movies", "tv" ] flags

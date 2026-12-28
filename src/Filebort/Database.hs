@@ -254,14 +254,14 @@ one rs = case rs of
 cached :: Store -> Raw -> Raw
 cached (Store db) raw =
   Raw
-    { rSearchMovie = \title year -> through (ask db [ t title, n year ] "SELECT payload FROM tmdb_search_cache, _in WHERE search_title = c1 AND search_year = c2::integer") (rSearchMovie raw title year) $ \body ->
+    { rSearchMovie = \title year -> searching title (ask db [ t title, n year ] "SELECT payload FROM tmdb_search_cache, _in WHERE search_title = c1 AND search_year = c2::integer") (rSearchMovie raw title year) $ \body ->
         run db [ t title, n year, Just body ] "INSERT INTO tmdb_search_cache (search_title, search_year, payload) SELECT c1, c2::integer, c3 FROM _in ON CONFLICT (search_title, search_year) DO UPDATE SET payload = EXCLUDED.payload, fetched_at = NOW()"
     , rMovie = \ident -> through (ask db [ n ident ] "SELECT details_json FROM movies, _in WHERE tmdb_id = c1::integer") (rMovie raw ident) $ \body ->
         forM_ (detailsFrom body) $ \d ->
           run db [ n ident, dImdb d >>= t, t (dTitle d), t (dOriginalTitle d), t (dOriginalLanguage d), releaseYear (dReleaseDate d) >>= n, (if dRuntime d == 0 then Nothing else n (dRuntime d)), t (dOverview d), t (dTagline d), t (dMpaa d), n (dVoteAverage d), n (dVoteCount d), dCollection d >>= t, Just body ] $
             "INSERT INTO movies (tmdb_id, imdb_id, tvdb_id, title, original_title, original_language, year, runtime_min, overview, tagline, mpaa, vote_average, vote_count, collection, details_json) SELECT c1::integer, c2, NULL, c3, c4, c5, c6::integer, c7::integer, c8, c9, c10, c11::double precision, c12::integer, c13, c14 FROM _in "
               <> "ON CONFLICT (tmdb_id) DO UPDATE SET imdb_id = EXCLUDED.imdb_id, tvdb_id = EXCLUDED.tvdb_id, title = EXCLUDED.title, original_title = EXCLUDED.original_title, original_language = EXCLUDED.original_language, year = EXCLUDED.year, runtime_min = EXCLUDED.runtime_min, overview = EXCLUDED.overview, tagline = EXCLUDED.tagline, mpaa = EXCLUDED.mpaa, vote_average = EXCLUDED.vote_average, vote_count = EXCLUDED.vote_count, collection = EXCLUDED.collection, details_json = EXCLUDED.details_json, fetched_at = NOW()"
-    , rSearchShow = \title -> through (ask db [ t title ] "SELECT payload FROM tmdb_tv_search_cache, _in WHERE search_title = c1 AND search_year = -1") (rSearchShow raw title) $ \body ->
+    , rSearchShow = \title -> searching title (ask db [ t title ] "SELECT payload FROM tmdb_tv_search_cache, _in WHERE search_title = c1 AND search_year = -1") (rSearchShow raw title) $ \body ->
         run db [ t title, Just body ] "INSERT INTO tmdb_tv_search_cache (search_title, search_year, payload) SELECT c1, -1, c2 FROM _in ON CONFLICT (search_title, search_year) DO UPDATE SET payload = EXCLUDED.payload, fetched_at = NOW()"
     , rShow = \ident -> through (ask db [ n ident ] "SELECT details_json FROM shows, _in WHERE tmdb_show_id = c1::integer") (rShow raw ident) $ \body ->
         forM_ (showDetailsFrom body) $ \d ->
@@ -290,6 +290,22 @@ cached (Store db) raw =
         Nothing -> do
           got <- fetch
           forM_ got keep
+          pure got
+    -- A search. What is kept is uniDork's envelope (Tmdb.envelope),
+    -- so each program reads what the other kept. A row that holds an
+    -- answer is the answer; one that holds uniDork's record of a
+    -- failure is that failure, and TMDB is not asked again, as in
+    -- uniDork; anything else is asked for again and kept over. Only an
+    -- answer that has results in it is kept, as uniDork keeps only
+    -- what it could read.
+    searching key look fetch keep = do
+      before <- one <$> look
+      case (before, keptSearch <$> before) of
+        (Just body, Just KeptAnswer) -> pure (Right body)
+        (_, Just (KeptFailure why)) -> pure (Left (T.unpack why))
+        _ -> do
+          got <- fetch
+          forM_ got (\body -> forM_ (candidatesFrom body) (\_ -> keep (envelope key body)))
           pure got
 
 data Renamable = Renamable

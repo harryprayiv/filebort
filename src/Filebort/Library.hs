@@ -25,7 +25,7 @@ import Data.Text.Encoding (decodeUtf8With, encodeUtf8)
 import Data.Text.Encoding.Error (lenientDecode)
 import Filebort.Index
 import Filebort.Naming (isVideo)
-import Filebort.Plan (baseOf, listed, probeFile, tryIO)
+import Filebort.Plan (baseOf, listed, probeFileSaying, tryIO)
 import Filebort.Stages (Config (..), effectiveMtime, statOf)
 import Filebort.Database (Store, command, commands, int, lead, n, optInt, query, s, statement, t, txt)
 import Filebort.Database qualified as Store
@@ -124,7 +124,7 @@ indexFolder force cfg store folder = do
               | T.null claim -> cSay cfg ("  no ~CHECKSUM in the folder's name, not indexed: " <> folder)
               | otherwise -> do
                   video <- videoOf folder
-                  probed <- maybe (pure (Left "no video")) (probeFile (cFfprobe cfg)) video
+                  probed <- maybe (pure (Left "no video")) (probeFileSaying (cSay cfg) (cFfprobe cfg)) video
                   case (video, probed) of
                     (Just path, Right p) -> do
                       Store.upsertMovieFile store path (T.pack (baseOf path)) (Nothing, Nothing, Nothing) "library" p

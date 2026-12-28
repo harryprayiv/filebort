@@ -79,6 +79,26 @@ rule OwnerDecisions {
     -- built in nixtune's music scraper"; "I don't want to even start
     -- testing until you have built what I fucking asked for."
     ensures: nixtune's music renaming keeps working through every step
+    -- 15:05, after the music had been delivered here as a library only
+    -- and the rest put off to a later step of the assistant's plan:
+    -- "i need you to do what I fucking asked and put the music, tv, and
+    -- movie renaming funcitonality into one fucking module called
+    -- filebort. I understand that there is a gray area between where
+    -- nixtune-catalog and stuff works but that's the point of builidng
+    -- this out. I won't switch until they have parity and we have
+    -- refactored nixtune to import filebort for the capabilities it has
+    -- lost."
+    ensures: music, TV and movies are one program and one NixOS module, both called filebort (rule OneModule)
+    ensures: he does not switch blade's music to filebort until the two have parity (rule Parity)
+             and nixtune has been refactored to import filebort for what it gives up
+    -- Same message: "give me a command that brings all of them over to
+    -- neoblade config's sops file for nix in one shot so I don't have to
+    -- worry about that step later."
+    ensures: every key filebort uses is in secrets/blade.yaml by one command (rule KeysToBlade)
+    -- 20:29, sending his current flake.nix: "perhaps once we more
+    -- thoroughly test it before I put it into my config."
+    ensures: the flake.nix and blade.nix made for neoblade-config are held by him until it is tested more
+             (the handoff's sections E and E2, and `filebort keys`)
 }
 
 rule ProposedRoles {
@@ -86,7 +106,7 @@ rule ProposedRoles {
     -- players. A librarian names files, keeps the databases and fetches
     -- metadata. A player plays what the librarian has put in order.
     ensures: filebort holds everything that names, files and describes media: the movie and TV
-             pipeline now, and the music catalog (nixtune-catalog) once it is moved here
+             pipeline and the music catalog (nixtune's nixtune-catalog, here since 2026-12-27 15:05)
     ensures: nixtune holds the player: MPD, the deck, the rooms, the page
     ensures: the dependency runs one way, nixtune on filebort, as a flake input pinned by nixtune's lock
     ensures: someone who wants nixtune imports nixtune alone; filebort comes with it
@@ -102,7 +122,7 @@ rule ProposedRoles {
 rule ProposedAlwaysRunning {
     -- Proposed. For the movie and TV side "always running" is a
     -- systemd timer that starts a run, not a program that never exits.
-    ensures: services.filebort.schedule starts `filebort all`; a run that is still going is never started twice
+    ensures: services.filebort.video.schedule starts `filebort all`; a run that is still going is never started twice
     ensures: every run starts with nothing held over from the last but the database
     -- uniDork was run the same way, by hand or periodically. A queue of
     -- downloads has nothing to gain from a resident program: there is
@@ -115,7 +135,9 @@ rule ProposedDatabases {
     -- Proposed. Two databases on one PostgreSQL: the movie and TV one
     -- with uniDork's tables unchanged, and the music catalog's as it is.
     ensures: a dump of uniDork's database restores into filebort's with no change (rule OneDatabase)
-    ensures: blade's music catalog database is not migrated, renamed or merged
+    ensures: blade's music catalog database is not migrated or merged
+    ensures: when blade's music is switched to filebort the database and its role are renamed once,
+             nixtune-catalog to filebort-music, and nothing in them changes (rule SwitchMusicOnBlade)
 }
 
 -- THE ORDER OF THE WORK (proposed). Each step has a gate. A step is
@@ -123,7 +145,7 @@ rule ProposedDatabases {
 
 rule Step0_VerifyOnWinsmuth {
     -- where things stand on 2026-12-27
-    when: filebort builds on winsmuth (`nix build -L`, 242 tests)
+    when: filebort builds on winsmuth (`nix build`, 396 tests since 2026-12-28 00:30; 242 when he first built it)
     ensures: on a copy of uniDork's real database, `filebort status` gives the counts `unidork status` gives
     ensures: on the real intake, `filebort movies --dry-run --to=move` and `filebort tv --dry-run --to=move`
              print the DRY-RUN lines uniDork prints
@@ -141,33 +163,74 @@ rule Step1_VideoOnBlade {
     -- Gate to the next step: scheduled runs on blade with no FAILED line for as long as he wants to watch.
 }
 
-rule Step2_MusicCatalogMovesHere {
-    requires: Step1
-    requires: the naming of music from its sound (nixtune, 2026-12-25) has run on blade and he is satisfied with it
-    ensures: packages/nixtune-catalog moves from nixtune to filebort as files, with no edit: its modules,
-             its program, its tests, nix/module/catalog.nix, its spec
-    ensures: the program is still nixtune-catalog, the service still services.nixtune-catalog, the database
-             and the metrics keep their names
-    ensures: the seventeen music modules exist once again, here
-    -- Until this step there are two copies of the seventeen: nixtune's
-    -- and filebort's. nixtune's is the one that runs. A fix to the
-    -- music renaming is made in nixtune and copied here, never the
-    -- other way.
+rule Step2_MusicIsHere {
+    -- Changed 2026-12-27 15:05 on the owner's word. This step used to
+    -- wait for step 1 and to move the catalog as files with no edit and
+    -- under its old names. It is now done as code, in the first cut of
+    -- that hour: the whole catalog is in this repository and runs as
+    -- `filebort music`.
+    ensures: the catalog's 28 modules, its verbs and its 307 tests are in filebort (rule MusicIsHere)
+    ensures: nix/module/filebort.nix is one module with services.filebort.music and services.filebort.video
+    ensures: nixtune is not changed by this, and blade still runs nixtune's own nixtune-catalog
+    -- Gate to the next step: rule Parity.
+}
+
+rule Parity {
+    -- What "parity" is taken to mean. Proposed; the owner's to change.
+    ensures: filebort builds on his machines with no warnings and its tests pass, the 307 of the catalog among them
+    ensures: on blade, read-only, against the live catalog database and as the catalog's account:
+             `filebort music status`, `suspects`, `copies`, `shelved` and `names` print what
+             `nixtune-catalog status`, `suspects`, `copies`, `shelved` and `names` print
+    ensures: `filebort music plan` with blade's roots prints what `nixtune-catalog plan` prints
+    ensures: with dry runs on a copy of the queue, `filebort music run` names and places new music
+             as nixtune-catalog does
+    requires: blade runs nixtune's catalog of 2026-12-25 (the batch with naming from sound), so that
+              both programs expect the same tables
+    -- The first of these needs nothing on blade. The second and third
+    -- need filebort built on blade and nothing switched: the verb is
+    -- given --database with the live database's address. `suspects` and
+    -- `copies` only read. `status`, `shelved` and `names` first make
+    -- sure the tables exist, as nixtune-catalog's own do, with
+    -- statements that change nothing where the tables are already
+    -- there. Against a database kept by an OLDER catalog they would add
+    -- the newer catalog's tables and columns, which is why the
+    -- requirement above comes first. NOT TRIED, any of the four, on his
+    -- machines.
 }
 
 rule Step3_NixtuneTakesFilebort {
-    requires: Step2
-    ensures: nixtune's flake has filebort as an input; nixtune's nixosModules.catalog is filebort's
-    ensures: packages/nixtune-catalog is gone from nixtune
+    requires: Parity
+    ensures: nixtune's flake has filebort as an input; nixtune's nixosModules.catalog is filebort's music half
+    ensures: packages/nixtune-catalog and nix/module/catalog.nix are gone from nixtune
     ensures: the two setups are written down with a complete example of each:
              one machine (the player keeps the catalog, its roots the thumb drive, nothing put away),
              and a librarian elsewhere (filebort keeps the catalog and the video; players ask it)
+    -- Until this step there are two copies of the catalog: nixtune's
+    -- and filebort's. nixtune's is the one that runs. A fix to the
+    -- music side is made in both.
+}
+
+rule SwitchMusicOnBlade {
+    requires: Parity
+    requires: Step3, or the owner saying to switch blade before it
+    ensures: services.nixtune-catalog is turned off and services.filebort.music turned on in one rebuild,
+             with the same option values under the new path
+    ensures: between the old unit stopping and the new one starting, once, as the postgres account:
+             ALTER DATABASE "nixtune-catalog" RENAME TO "filebort-music";
+             ALTER ROLE "nixtune-catalog" RENAME TO "filebort-music";
+    ensures: the files on the NAS are owned by whatever account wrote them; the new account has to be
+             able to write the queue, the renamed folder and the library as the old one could
+    ensures: the Prometheus series keep their names (nixtune_catalog_*); the file they are read from
+             moves to /run/filebort-music/catalog.prom
+    -- HANDOFF.md, "Switching blade's music to filebort", has this as
+    -- commands. NOT TRIED.
 }
 
 rule Step4_OneFrontDoor {
     requires: Step3
-    ensures: one module with a video part and a music part; one program with `filebort music ...`
-    ensures: the settings are named for filebort, not uniDork; his own defaults (the subtitle languages
+    -- Done already, 2026-12-27 15:05: one module with a video part and
+    -- a music part; one program with `filebort music ...`.
+    ensures: the video settings are named for filebort, not uniDork; his own defaults (the subtitle languages
              en, es, th; the formats) are options with neutral defaults; a README and a LICENSE file
     ensures: optionally, Kodi is told to scan after a move
     -- This step renames and adds no behaviour. It is last for that reason.
@@ -195,7 +258,10 @@ open_question SdCard {
 }
 
 config {
-    -- read from the environment under uniDork's names; nix/module/filebort.nix sets them
+    -- The movie and TV side. Read from the environment under uniDork's
+    -- names; nix/module/video.nix sets them. The music side takes its
+    -- settings as flags (`filebort music` lists them), which
+    -- nix/module/music.nix writes; filebort-music.allium has its config.
     intake, buffer, library: Path              -- UNIDORK_PATH_INTAKE, _BUFFER, _LIBRARY
     tv_intake, tv_buffer, tv_library: Path     -- UNIDORK_PATH_TV_INTAKE, _TV_BUFFER, _TV_LIBRARY
     movie_format, tv_format: Text              -- UNIDORK_FORMAT_MOVIE, _TV; uniDork's own when not set
@@ -268,28 +334,111 @@ rule OneDatabase {
     -- statements beside their own code.
 }
 
-rule MusicRenamingIsHere {
-    -- The renaming of new music is in this package, with the tools the
-    -- movie stages also use: seventeen modules under the names they
-    -- have in nixtune's packages/nixtune-catalog, Nixtune.Catalog.*:
-    -- Shelve Name Identify Hear Retag Tidy Ascii Flac Crc, and
-    -- Json Child Psql Ask Print Probe Verdict Walk.
-    ensures: they are the catalog's modules as of 2026-12-25, unchanged but Hear, whose `ears`
-             takes the verifier's fields and no longer its Bench
-    ensures: their tests are here too (Flac Identify Json Name Print Probe Psql Retag Shelve Tidy Verdict Walk)
-    ensures: nixtune is not changed by this repository. Its catalog keeps its own copy of the
-             seventeen until the owner has it take them from here.
-    -- They are a library. No verb of filebort puts music away: the
-    -- stage that does (the catalog's shelve) works against the
-    -- catalog's database, its `shelved` table and its record of every
-    -- file's sound, which filebort does not have.
-    -- For nixtune to take them from here: this flake as an input of
-    -- nixtune's, `pkgs.callPackage "${inputs.filebort}/default.nix" { }`
-    -- as a dependency of nixtune-catalog, and the seventeen removed
-    -- from the catalog's cabal file and source. Tried on 2026-12-27
-    -- with the two packages side by side in one repository: the
-    -- catalog built on this library with no warnings and its 307 tests
-    -- passed. NOT TRIED as two repositories.
+rule MusicIsHere {
+    -- 2026-12-27 15:05. The whole of nixtune's catalog is in this
+    -- package: 28 modules under the names they have in nixtune's
+    -- packages/nixtune-catalog, Nixtune.Catalog.*. Seventeen were here
+    -- since the morning (Shelve Name Identify Hear Retag Tidy Ascii
+    -- Flac Crc Json Child Psql Ask Print Probe Verdict Walk). Eleven
+    -- came at 15:05: Catalog Settings Schema Machine Pace Verify
+    -- Analyse Levels Sound Report Api. filebort-music.allium is the
+    -- catalog's spec, carried over with them.
+    ensures: `filebort music VERB` is every verb of nixtune-catalog: run plan status api sound check album
+             suspects copies keys albums shelved names tidy untidy relist want
+    ensures: `filebort music run` puts new music away, reads, checks and measures the library, as
+             nixtune-catalog run does: the same code, the same stages, the same tables
+    ensures: the modules are the catalog's as of 2026-12-25, changed only where a message names the
+             program (`filebort music VERB`), the default database (filebort-music), the default
+             scratch directory, and Hear, whose `ears` takes the verifier's fields and not its Bench
+    ensures: the catalog's 307 tests are here and run in the build
+    ensures: the program is linked threaded and uses every core with no limit on its heap, as the
+             catalog is; the video unit holds itself to 256 MB with GHCRTS=-M256m
+    ensures: nixtune is not changed by this repository
+    -- Still the same: the series for Prometheus are nixtune_catalog_*,
+    -- so the dashboards read them unchanged; the MusicBrainz user agent.
+    -- The two sides share a program and tools. They do not share a
+    -- database or a run: music is a resident program, video a run.
+}
+
+rule OneModule {
+    -- nix/module/filebort.nix, exported by flake.nix as nixosModules.filebort and .default
+    ensures: services.filebort.package is the one program
+    ensures: services.filebort.music is the music half (nix/module/music.nix): nixtune's
+             nix/module/catalog.nix with its options under the new path, units filebort-music and
+             filebort-music-api, account and database filebort-music
+    ensures: services.filebort.video is the movie and TV half (nix/module/video.nix), rule Service
+    ensures: each half is enabled by itself and needs nothing of the other
+    ensures: with either on, `filebort` on the PATH is one command: `sudo filebort music VERB` runs under
+             the music account, any other verb under the video account with its keys; `filebort` or
+             `filebort music` alone lists the verbs and needs neither root nor a half to be on;
+             a verb of a half that is off says that the half is off
+    -- MOVED, 2026-12-27 15:05: the options that were services.filebort.*
+    -- (movies, tv, tmdbTokenFile, dryRun, schedule and the rest) are
+    -- services.filebort.video.*. The unit filebort.service is
+    -- filebort-video.service, its timer filebort-video.timer.
+    -- services.filebort.package stays where it was.
+    -- Tried: evaluated against nixpkgs b1b875982b17 with both halves on,
+    -- each alone, and neither. Both: units filebort-music,
+    -- filebort-music-api, filebort-video; databases filebort and
+    -- filebort-music; accounts the same two; the music unit starts
+    -- `filebort music run --database ... --root ...` with the two
+    -- AcoustID keys as credentials; the video unit has GHCRTS=-M256m;
+    -- one `filebort` on the PATH. Neither: no unit, nothing on the PATH.
+    -- NOT TRIED: built by Nix, any unit started, the command run.
+}
+
+rule ScratchRun {
+    -- The handoff's section E2: a real apply that cannot touch the
+    -- real files. Not a verb of the program; a way of running it.
+    ensures: the intake is a tree of symbolic links to the waiting downloads (cp -rs), the buffer and
+             library are scratch folders, the database is a fresh one made by `filebort db-init`
+    ensures: the real files are only read; what is renamed and moved is the links
+    ensures: UNIDORK_PATH_CONFIG is removed from the environment for every such run
+    -- WHY THE LAST LINE. `movie-index` takes the library's folders from
+    -- the file UNIDORK_PATH_CONFIG names, and only without that
+    -- variable from UNIDORK_PATH_LIBRARY (FilebortMain, `roots`), as
+    -- uniDork does. uniDork's dev shell sets the variable to a file
+    -- naming the real library. A scratch run that left it set would
+    -- index the real library into the scratch database and, with
+    -- --apply, write NFOs and artwork there.
+    -- Tried 2026-12-27 20:40 in the workspace with a decoy library:
+    -- variable set, the index listed the decoy's folder; variable
+    -- removed, it listed none, and after `all --apply` the decoy and
+    -- the original files were byte for byte unchanged while both links
+    -- were renamed and moved and their NFOs, subtitle and artwork
+    -- written under the scratch libraries.
+    -- nix/module/video.nix does not set the variable, so on blade the
+    -- index takes services.filebort.video.movies.library.
+    -- NOT TRIED by the owner.
+}
+
+rule KeysToBlade {
+    -- keys-to-blade.sh, a script for the owner's machine and not part
+    -- of the program. Run on winsmuth with sops on the PATH.
+    ensures: five names in secrets/blade.yaml: tmdb-token, subdl-key, fanart-key (video), acoustid,
+             acoustid-user (music)
+    ensures: a name already in the file is left as it is
+    ensures: a name not there is given the value of the first source that exists and can be read:
+             uniDork's sops secrets (/run/secrets/unidork/), then its older files (~/.config/uniDork/);
+             for acoustid-user, ~/acoustid-user.key, then the key Picard keeps
+    ensures: a value goes to sops on standard input; no key is printed, put on a command line or
+             written anywhere else; the output is names, source paths and lengths
+    ensures: something that is not a plain key (a character outside letters, digits and ._~+/=-) is passed over
+    ensures: nothing is changed if sops cannot decrypt the file, or is older than 3.11
+    -- Tried with sops 3.11.0 and an age key on a made file with made
+    -- keys: three added, one kept, one passed over for holding spaces;
+    -- the values read back the same; no key in the output; a second
+    -- run added the one that was missing and kept the rest; with no
+    -- age key it changed nothing and said why.
+    -- Tried by the owner on winsmuth, 2026-12-27 19:27, on the real
+    -- secrets/blade.yaml: tmdb-token (239 characters), subdl-key (49)
+    -- and fanart-key (32) added, each from ~/.config/uniDork/;
+    -- acoustid kept; acoustid-user MISSING, because there is no
+    -- ~/acoustid-user.key and his Picard.ini has no acoustid_apikey
+    -- value. No key in the output. Four of five names are in the file.
+    -- 19:48, by the owner's word: all five names are in the file,
+    -- acoustid-user included. Whether Picard keeps that key under
+    -- that name at all is still unchecked.
 }
 
 rule Probe {
@@ -302,6 +451,18 @@ rule Probe {
              bit depth = bits_per_raw_sample, else 10 or 12 when the pixel format's name says so, else 8;
              every audio stream's codec, channels, layout, language; format.size and format.duration
     ensures: crc is kept in config.state against (path, size, time of last change) and not worked out again
+    -- Added 2026-12-27 23:30, after the owner's whole dry run stopped
+    -- at a `start:` line with nothing to say why (test results, 23:04):
+    ensures: while a file is read for its checksum in a probe or index stage, a line every 30 seconds:
+             "   read: 1.2 GB of 4.1 GB, 23.4 MB/s", the rate being over those 30 seconds;
+             a read that has stopped says 0.0 MB/s; a read over in under 30 seconds says none
+    ensures: when the read is over: "   checksum: 3F2A9C01, 4.1 GB read in 97 s"
+    ensures: so the last line of a run that has not come back says where it is: `start:` or `read:`
+             is the read; `checksum:` is ffprobe, which is ended after 300 seconds, or the database
+    -- Plan.probeFileSaying, over Crc.crcOfFileWith, which is in
+    -- filebort's copy of the catalog's Crc module and not in nixtune's.
+    -- Tried: a named pipe fed 100 MB and then nothing: "3.2 MB/s" at
+    -- 30 s, "0.0 MB/s" at 60 s.
     -- Tried: a 3 GB file and a real MKV made by ffmpeg, through the
     -- real program and the real ffprobe: the whole run, ffprobe
     -- included, peaked at 55 MB resident. The MKV's checksum was the
@@ -352,6 +513,31 @@ rule ResolveMovie {
             if several tie: the only one whose TMDB running time is within 15 minutes of the file's,
                             else the one over three times as popular as the next, else unresolved
     -- A file with no year in its name and no NFO is unresolved.
+}
+
+rule SearchCache {
+    -- uniDork: kernel.cache.Cached, readCachedWith, writeCachedWith,
+    -- Tmdb.cachedSearchWith, Tv.Tmdb.cachedSearchWith. filebort:
+    -- Tmdb.keptSearch, envelope, parsed; Database.cached (searching).
+    -- Written 2026-12-28 after the fault of the test results, 23:53.
+    when: a movie or a show is searched for
+    ensures: the row of tmdb_search_cache (title, year) or tmdb_tv_search_cache (title, -1) is read first
+    ensures: a row is uniDork's envelope: {"key": what was searched for, "response": {"results": [...]}},
+             or {"key": ..., "error": text} for a failure uniDork recorded
+    ensures: a row with a response is the answer, and TMDB is not asked
+    ensures: a row with an error and no response is that error, and TMDB is not asked (uniDork: readCachedWith)
+    ensures: a row with neither, or that is not JSON, is asked for again and kept over
+    ensures: TMDB's own body kept bare, with "results" at its top, is read as an answer too:
+             filebort kept searches that way before 2026-12-28
+    ensures: what is asked is kept in the envelope, TMDB's body byte for byte as its response,
+             and only if results can be read from it
+    -- The season cache (tmdb_season_cache.payload) and the details
+    -- (movies.details_json, shows.details_json) are TMDB's body bare in
+    -- uniDork, and here.
+    -- Tried in the workspace: three rows written as uniDork writes
+    -- them. The answer was used and TMDB not asked; the error was
+    -- given; the row with neither was asked for again; both new rows
+    -- were kept in the envelope. NOT TRIED on the owner's database.
 }
 
 rule ResolveEpisode {
@@ -562,15 +748,14 @@ rule Repath {
 }
 
 rule Service {
-    -- nix/module/filebort.nix, services.filebort, exported by flake.nix as nixosModules.filebort and .default
+    -- nix/module/video.nix, services.filebort.video
     ensures: one run is `filebort db-init` and `filebort all --dry-run`, or `--apply` with dryRun = false
     ensures: dryRun is true unless set otherwise; there is no timer unless schedule is set
+    ensures: the unit is filebort-video.service and its timer filebort-video.timer
     ensures: the keys are read by systemd as root and handed over as credentials
-    ensures: `filebort` on the PATH starts the program as a transient unit under the service's account
-             with the same settings and keys, and has to be run as root
-    -- Tried: the module evaluated against the nixpkgs nixtune's flake pins (b1b875982b17), and the flake's outputs with it, with every
-    -- option set: the unit, its environment, credentials, mounts, timer, database and account come
-    -- out as written. NOT TRIED: the unit started, the wrapper run, anything built by Nix.
+    ensures: `filebort VERB` on the PATH, for a movie or TV verb, starts the program as a transient unit
+             under the service's account with the same settings and keys, and has to be run as root
+    -- Tried: evaluated (rule OneModule). NOT TRIED: the unit started, the wrapper run, anything built by Nix.
 }
 
 -- TEST RESULTS, 2026-12-27, GHC 9.4.7, built from nothing (again at
@@ -659,13 +844,103 @@ rule Service {
 --   a short TMDB key noted and refused; a wrong subdl key refused
 --   with subdl's reason and the key in it replaced; a missing
 --   fanart.tv key said to be optional; exit 1 only for TMDB's.
+--   15:05, in the workspace, after the catalog was brought in (rule
+--   MusicIsHere): built from nothing on 9.4.7, no warnings; 390
+--   tests, 0 failures (83 of the movie and TV side, 307 of the music
+--   side, which is every test nixtune's catalog has). `filebort music
+--   run` against PostgreSQL 16 with a library of one FLAC and a queue
+--   of one: the queued file named from its tags, written under the
+--   renamed folder, copied into the library, both files walked and
+--   probed; `music status` said files probed 2, new music shelved 1;
+--   `music shelved` listed it. The movie and TV run repeated with
+--   GHCRTS=-M256m, as the video unit now sets it: status, `all
+--   --apply` on the library already made (nothing changed), keys.
+--   The module evaluated (rule OneModule). keys-to-blade.sh tried
+--   (rule KeysToBlade).
+--   19:27, winsmuth, by the owner, with the 15:30 files in place:
+--   `nix build`; `nix log .#filebort` has 0 lines with "warning:"
+--   and `390 examples, 0 failures`. First build of the whole program,
+--   music included, by his Nix toolchain (GHC 9.12.4 when its log was
+--   last seen, 12:46). `filebort music` listed the 17 verbs.
+--   keys-to-blade.sh run on the real sops file (rule KeysToBlade).
+--   19:48, winsmuth, by the owner: the music test of the handoff's
+--   section F with the Nix-built program. One file taken from the
+--   queue, named from its tags, written under the renamed folder and
+--   copied into the library as `01 [Nobody_Nothing] Probe
+--   ~aaaaaaaa_~7660be58.flac`; `music status`: files probed 1, new
+--   music shelved 1. The same as the workspace's run but for the
+--   checksum, which is of his ffmpeg's bytes.
+--   19:50: hosts/blade.nix as blade runs it, sent by the owner, is the
+--   delivered blade.nix less two additions (the let bindings for the
+--   keys and folders; the services.filebort.video block with its
+--   mount and three secrets). No line of his differs.
+--   Not yet seen from the owner: `filebort keys`, `unidork secrets`,
+--   section E of the handoff.
+--   20:45: neoblade-config's flake.nix made from the owner's current
+--   one: the filebort input (git+file, his checkout) and the module
+--   import, nothing else changed. filebort's module evaluated beside
+--   nixtune's catalog module: with only the catalog on, no filebort
+--   unit or database; with the video half on as blade.nix sets it,
+--   units nixtune-catalog and filebort-video, the latter wanted by
+--   nothing, no failed assertion. flake.nix and blade.nix go in
+--   together or not at all, and are held (OwnerDecisions, 20:29).
+--   20:40: rule ScratchRun tried in the workspace.
+--   23:04, winsmuth, by the owner: the handoff's section E, the whole
+--   dry run on a copy of his database, DID NOT COME BACK. Its output
+--   ends "[probe] to probe: 4 (16 GB), cached: 8" and "start: Gods
+--   and Monsters.1998.WEB-DL.720p.mkv". Lines are written as they
+--   happen, so it was between starting on the first unseen file and
+--   finishing it: the read of the whole file, ffprobe, or one row
+--   written. Which, and whether slow or stopped, the output cannot
+--   say. CAUSE NOT KNOWN. uniDork reads the same bytes (rhash).
+--   23:30: rule Probe's progress lines added for that reason. Built
+--   from nothing on 9.4.7, no warnings, 393 tests.
+--   23:41, winsmuth, by the owner, the 23:30 files built by his Nix:
+--   `filebort movie-probe` on the copy, alone, to the terminal. It
+--   finished: four unseen files, 16 GB, read in 160, 173, 196 and 210
+--   seconds at 21 to 25 MB/s, each with its read lines, a checksum
+--   line and done; then "[probe] done". The probe works on his NAS.
+--   The 23:04 output ended inside the first file's 160 seconds: the
+--   stage was reading. It looked stuck because the test sent all
+--   output to a file and the program said nothing while it read. The
+--   handoff's section E now uses tee. Warning count of this build
+--   not seen.
+--   Seen there: two episodes (Harry Potter ... S01E01, S01E02) are in
+--   the movies queue. What the movie side makes of them is to be read
+--   in the next dry run before any apply.
+--   23:53, winsmuth, by the owner: the handoff's section E, the whole
+--   dry run on the copy, to its end. No file renamed, moved or
+--   rewritten. The real TMDB asked and answering: both copies of Gods
+--   and Monsters matched to tmdb:3033 and named in his format. The
+--   two Harry Potter episodes left alone (no title/year parsed). The
+--   index: 7096 folders, 7094 known by their tag, nothing to do. The
+--   52 TV files have no SxxEyy and were left alone.
+--   A FAULT, in filebort: 30 of the 40 movies to match said "error:
+--   TMDB's answer has no results". uniDork had kept those searches,
+--   in its envelope, and filebort read the kept row as TMDB's bare
+--   body (rule SearchCache was not there). No harm in a dry run; on
+--   blade no title uniDork had searched for could have been matched.
+--   The same lines were in section D's output at 14:04 and were not
+--   looked at: that check read the DRY-RUN lines only.
+--   2026-12-28 00:30: mended (rule SearchCache). Built from nothing
+--   on 9.4.7, no warnings in program or tests, 396 tests; the kept
+--   rows tried; the scratch run and the first fixture unchanged.
+--   Not yet built or run by the owner.
+--   OPEN: whether filebort now says of each file what uniDork says,
+--   and whether the 17 movie.nfo the nfo stage "would update" are the
+--   ones uniDork would update (the handoff's section E3).
+-- NOT TRIED: the music side with fpcalc, AcoustID,
+-- MusicBrainz or Essentia; the api over HTTP; the parity checks of
+-- rule Parity; the switch of rule SwitchMusicOnBlade.
 -- NOT TRIED: the real TMDB, subdl or fanart.tv; a move across two file
 -- systems (rsync); the names of the real intake against uniDork's; his
 -- NAS; filebort beside uniDork on the same files; the service unit and
 -- the root wrapper; blade.
 
 open_question ModuleNames {
-    -- The movie and TV modules are Filebort.*. The seventeen music
-    -- modules are still Nixtune.Catalog.*, so that nixtune's catalog
-    -- can take them from here without a change to its imports.
+    -- The movie and TV modules are Filebort.*. The 28 music modules
+    -- are Nixtune.Catalog.*, the names they have in nixtune, so that a
+    -- fix can be carried between the two copies as a file while both
+    -- exist. Once nixtune's copy is gone (Step3) they can be renamed
+    -- Filebort.Music.* in one change, or left.
 }

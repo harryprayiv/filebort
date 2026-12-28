@@ -25,6 +25,9 @@ module Filebort.Tmdb
   , seasonUrl
   , findUrl
   , candidatesFrom
+  , Kept (..)
+  , keptSearch
+  , envelope
   , movieFrom
   , seriesFrom
   , seasonFrom
@@ -110,8 +113,43 @@ str name v = maybe "" txt (Json.at [ name ] v >>= Json.text)
 int :: ByteString -> Value -> Maybe Int
 int name v = round <$> (Json.at [ name ] v >>= Json.number)
 
+-- | An answer as a document. uniDork keeps a search's answer inside an
+-- envelope, {"key": the title, "response": the answer}
+-- (kernel.cache.Cached), and a row of its search caches is read here
+-- as it is kept; so an envelope is opened before the answer is read.
+-- No answer of TMDB's has "response" at its top.
 parsed :: ByteString -> Either String Value
-parsed = maybe (Left "TMDB's answer is not JSON") Right . Json.parse
+parsed = maybe (Left "TMDB's answer is not JSON") (Right . opened) . Json.parse
+  where
+    opened doc = fromMaybe doc (Json.at [ "response" ] doc)
+
+-- | What a row of tmdb_search_cache or tmdb_tv_search_cache holds.
+data Kept
+  = KeptAnswer
+  -- ^ a search's results: uniDork's envelope with its "response", or
+  -- TMDB's own body, which filebort kept bare before 2026-12-28
+  | KeptFailure !Text
+  -- ^ uniDork's envelope with an "error" and no response. uniDork
+  -- gives the error and does not ask again (readCachedWith)
+  | KeptNothing
+  -- ^ neither, or not JSON: uniDork asks TMDB again, and so is this to
+  deriving stock (Eq, Show)
+
+keptSearch :: ByteString -> Kept
+keptSearch body = case Json.parse body of
+  Nothing -> KeptNothing
+  Just doc
+    | Just _ <- Json.at [ "response" ] doc -> KeptAnswer
+    | Just (Array _) <- Json.at [ "results" ] doc -> KeptAnswer
+    | Just why <- Json.at [ "error" ] doc >>= Json.text -> KeptFailure (txt why)
+    | otherwise -> KeptNothing
+
+-- | A search's answer as uniDork keeps it: TMDB's body, byte for byte,
+-- as the "response" of an envelope whose "key" is what was searched
+-- for. uniDork reads the body back with the decoder it reads TMDB
+-- with, which passes over the fields it has no use for.
+envelope :: Text -> ByteString -> ByteString
+envelope key body = "{\"key\":" <> Json.render (String (encodeUtf8 key)) <> ",\"response\":" <> body <> "}"
 
 -- | A search's results. A movie's name is under "title", a show's
 -- under "name".

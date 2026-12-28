@@ -26,13 +26,18 @@
         filebort = self.packages.${pkgs.stdenv.hostPlatform.system}.filebort;
       });
 
-      # Another flake builds on the library (nixtune takes the music
-      # modules from here) by taking this flake as an input and calling
-      # the same file with its own package set:
+      # Another flake builds on the package by taking this flake as an
+      # input and calling the same file with its own package set:
       #   filebort = pkgs.callPackage "${inputs.filebort}/default.nix" { };
 
-      # services.filebort: the movie and TV renamer as a service
+      # services.filebort: one module for both halves
       # (nix/module/filebort.nix).
+      #   services.filebort.music   the music library kept as a database,
+      #                             new music named and put away
+      #                             (nix/module/music.nix)
+      #   services.filebort.video   movies and TV renamed, described and
+      #                             put away (nix/module/video.nix)
+      # Each is enabled by itself.
       nixosModules = {
         filebort = ./nix/module/filebort.nix;
         default = self.nixosModules.filebort;

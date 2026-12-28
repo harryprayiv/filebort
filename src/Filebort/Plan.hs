@@ -27,6 +27,10 @@ module Filebort.Plan
   , collectMovies
   , collectEpisodes
   , probeFile
+  , probeFileSaying
+  , readingLine
+  , checksumLine
+  , checksumSaying
   , parentOf
   , baseOf
   , listed
@@ -37,7 +41,8 @@ module Filebort.Plan
   , checkTarget
   ) where
 
-import Control.Exception (IOException, try)
+import Control.Concurrent (forkIO, killThread, threadDelay)
+import Control.Exception (IOException, bracket, try)
 import Control.Monad (foldM, forM)
 import Data.ByteString qualified as BS
 import Data.ByteString.Char8 qualified as B
@@ -59,7 +64,9 @@ import Filebort.Release (Candidate (..))
 import Filebort.Resolve
 import Filebort.Tmdb (Api)
 import Nixtune.Catalog.Child (capture)
-import Nixtune.Catalog.Crc (crcOfFile)
+import Nixtune.Catalog.Crc (crcOfFile, crcOfFileWith)
+import GHC.Clock (getMonotonicTime)
+import Numeric (showFFloat)
 import System.Directory
 
 data Options = Options
@@ -226,8 +233,55 @@ loadSums (Just dir) = do
 -- | A file's facts with nothing kept: its checksum worked out by
 -- reading all of it, and what ffprobe says.
 probeFile :: FilePath -> FilePath -> IO (Either String Probed)
-probeFile ffprobe path = do
-  worked <- crcOfFile path
+probeFile = probeFileSaying (\_ -> pure ())
+
+-- | What is said while a file is read for its checksum: how much of it
+-- has been read, and how fast over the time since the last line.
+--
+--   "   read: 1.2 GB of 4.1 GB, 23.4 MB/s"
+--
+-- A read that has stopped says 0.0 MB/s, which is how a NAS that has
+-- gone away is told from one that is slow.
+readingLine :: Integer -> Integer -> Integer -> Int -> String
+readingLine size now before seconds =
+  "   read: " <> T.unpack (gigabytes now) <> " of " <> T.unpack (gigabytes size) <> ", " <> showFFloat (Just 1) rate "" <> " MB/s"
+  where
+    rate = fromIntegral (now - before) / 1048576 / fromIntegral (max 1 seconds) :: Double
+
+-- | A file's checksum, with a line every `seconds` for as long as the
+-- read lasts. A file read in less than that says nothing.
+checksumSaying :: Int -> (String -> IO ()) -> FilePath -> IO (Either String String)
+checksumSaying seconds say path = do
+  size <- either (const 0) id <$> tryIO (getFileSize path)
+  seen <- newIORef (0 :: Integer)
+  let tick before = do
+        threadDelay (seconds * 1000000)
+        now <- readIORef seen
+        say (readingLine size now before seconds)
+        tick now
+  bracket (forkIO (tick 0)) killThread (\_ -> crcOfFileWith (writeIORef seen) path)
+
+-- | What is said when a file has been read to its end.
+--
+--   "   checksum: 3F2A9C01, 4.1 GB read in 97 s"
+checksumLine :: String -> Integer -> Int -> String
+checksumLine crc size seconds = "   checksum: " <> map toUpper crc <> ", " <> T.unpack (gigabytes size) <> " read in " <> show seconds <> " s"
+
+-- | The same as probeFile, saying every half minute how the read for
+-- the checksum is going, and a line when it is over. A video of
+-- several gigabytes on a NAS takes minutes to read, and without these
+-- lines a slow read, a read that has stopped and a program that has
+-- hung all look the same: a `start:` line and nothing after it. With
+-- them the last line says where it is: `start:` or `read:` is the
+-- read; `checksum:` is ffprobe, which has five minutes, or the
+-- database.
+probeFileSaying :: (String -> IO ()) -> FilePath -> FilePath -> IO (Either String Probed)
+probeFileSaying say ffprobe path = do
+  began <- getMonotonicTime
+  worked <- checksumSaying 30 say path
+  ended <- getMonotonicTime
+  size <- either (const 0) id <$> tryIO (getFileSize path)
+  either (\_ -> pure ()) (\c -> say (checksumLine c size (round (ended - began)))) worked
   case worked of
     Left why -> pure (Left ("its checksum could not be worked out: " <> why))
     Right c -> either (Left . ("ffprobe: " <>)) (fromFfprobe path (T.pack (map toUpper c))) <$> capture 300 ffprobe (ffprobeArgs path) ""

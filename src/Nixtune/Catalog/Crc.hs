@@ -10,6 +10,7 @@ module Nixtune.Catalog.Crc
   ( crc32
   , hex
   , crcOfFile
+  , crcOfFileWith
   ) where
 
 import Control.Exception (IOException, try)
@@ -42,12 +43,25 @@ hex w = let h = showHex w "" in replicate (8 - length h) '0' <> h
 
 -- | The checksum of a file, read a megabyte at a time.
 crcOfFile :: FilePath -> IO (Either String String)
-crcOfFile path = do
+crcOfFile = crcOfFileWith (\_ -> pure ())
+
+-- | The same, telling `sofar` after every read how many bytes of the
+-- file have been read. A caller that wants to say how a long read is
+-- going keeps the number and looks at it from another thread
+-- (Filebort.Plan, probeFileSaying). This is in filebort's copy of this
+-- module only; nixtune's has crcOfFile alone.
+crcOfFileWith :: (Integer -> IO ()) -> FilePath -> IO (Either String String)
+crcOfFileWith sofar path = do
   r <- try $ withBinaryFile path ReadMode $ \h ->
-    let loop !c = do
+    let loop !c !n = do
           chunk <- BS.hGetSome h 1048576
-          if BS.null chunk then pure c else loop (BS.foldl' step c chunk)
-     in loop 0xffffffff
+          if BS.null chunk
+            then pure c
+            else do
+              let n' = n + fromIntegral (BS.length chunk)
+              sofar n'
+              loop (BS.foldl' step c chunk) n'
+     in loop 0xffffffff (0 :: Integer)
   pure $ case r of
     Left (e :: IOException) -> Left (show e)
     Right c -> Right (hex (complement c))

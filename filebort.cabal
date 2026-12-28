@@ -7,10 +7,11 @@ description:
   are uniDork's pipeline (github.com/harryprayiv/uniDork) ported from
   Unison so that it runs on a small machine: probe, resolve against
   TMDB, rename, subtitles, move, index, versions, NFOs, artwork, on
-  uniDork's database. Music is nixtune's shelving: a file is named from
-  its sound (AcoustID, MusicBrainz) and copied into the library with
-  its checksum in its name. The music modules are a library here;
-  nixtune-catalog is the program that runs them.
+  uniDork's database. Music is nixtune's catalog, whole, as
+  `filebort music`: new music is named from its sound (AcoustID,
+  MusicBrainz) and copied into the library with its checksum in its
+  name, and every file is read, checked against its tags and measured,
+  in a PostgreSQL database a player can ask.
 license:            AGPL-3.0-or-later
 author:             Harry Pray IV
 maintainer:         harry@harryprayiv.com
@@ -45,22 +46,33 @@ library
     Filebort.Plan
     Filebort.VideoFacts
     Filebort.Xml
+    Nixtune.Catalog.Analyse
+    Nixtune.Catalog.Api
     Nixtune.Catalog.Ascii
     Nixtune.Catalog.Ask
+    Nixtune.Catalog.Catalog
     Nixtune.Catalog.Child
     Nixtune.Catalog.Crc
     Nixtune.Catalog.Flac
     Nixtune.Catalog.Hear
     Nixtune.Catalog.Identify
     Nixtune.Catalog.Json
+    Nixtune.Catalog.Levels
+    Nixtune.Catalog.Machine
     Nixtune.Catalog.Name
+    Nixtune.Catalog.Pace
     Nixtune.Catalog.Print
     Nixtune.Catalog.Probe
     Nixtune.Catalog.Psql
+    Nixtune.Catalog.Report
     Nixtune.Catalog.Retag
+    Nixtune.Catalog.Schema
+    Nixtune.Catalog.Settings
     Nixtune.Catalog.Shelve
+    Nixtune.Catalog.Sound
     Nixtune.Catalog.Tidy
     Nixtune.Catalog.Verdict
+    Nixtune.Catalog.Verify
     Nixtune.Catalog.Walk
     Filebort.Recheck
     Filebort.Release
@@ -74,7 +86,9 @@ library
     , bytestring
     , containers
     , array
+    , async
     , directory
+    , network
     , process
     , text
     , time
@@ -85,7 +99,10 @@ executable filebort
   hs-source-dirs:   app
   main-is:          FilebortMain.hs
   default-language: GHC2021
-  ghc-options:      -threaded -rtsopts "-with-rtsopts=-M256m"
+  -- -N and -A8m are what the music side runs with (the catalog reads
+  -- and analyses on several cores). The movie and TV side is held to
+  -- 256 MB of heap by GHCRTS=-M256m, which nix/module/video.nix sets.
+  ghc-options:      -threaded -rtsopts "-with-rtsopts=-N -A8m"
   build-depends:
     , base
     , bytestring
@@ -100,21 +117,30 @@ test-suite filebort-tests
   default-language: GHC2021
   ghc-options:      -threaded
   other-modules:
+    AnalyseSpec
+    ApiSpec
+    AskSpec
     EpisodeSpec
     FlacSpec
     IdentifySpec
     JsonSpec
+    LevelsSpec
     LibrarySpec
+    MachineSpec
     NameSpec
     NamingSpec
     NfoSpec
+    PaceSpec
     PlanSpec
     PrintSpec
     ProbeSpec
     PsqlSpec
     ReleaseSpec
+    ReportSpec
     RetagSpec
+    SettingsSpec
     ShelveSpec
+    SoundSpec
     TidySpec
     VerdictSpec
     WalkSpec
