@@ -1,9 +1,10 @@
 -- | filebort: uniDork's movie and TV pipeline, in Haskell.
 --
 -- It is run as uniDork's own binary is: a verb and its arguments, with
--- the settings in the environment under uniDork's names
--- (UNIDORK_PATH_INTAKE and the rest, which uniDork's devshell and
--- orchestrator export). The verbs are uniDork's.
+-- the settings in the environment. Each setting is FILEBORT_X, and
+-- where FILEBORT_X is not set uniDork's own UNIDORK_X is read, so the
+-- program runs as it is in uniDork's devshell (`lookupEnv`, below).
+-- The verbs are uniDork's.
 module Main (main) where
 
 import Control.Exception (IOException, bracket, try)
@@ -32,7 +33,8 @@ import Nixtune.Catalog.Machine (describe, survey)
 import Nixtune.Catalog.Settings (Command (..))
 import Nixtune.Catalog.Settings qualified as Settings
 import Nixtune.Catalog.Verify qualified as Verify
-import System.Environment (getArgs, lookupEnv)
+import System.Environment (getArgs)
+import System.Environment qualified as Environment
 import System.Exit (exitFailure)
 import System.IO (BufferMode (..), hPutStrLn, hSetBuffering, stderr, stdout)
 
@@ -57,7 +59,7 @@ usage =
     , "    movie-probe               intake to files(stage=staging)"
     , "    movie-resolve             staging files to TMDB associations"
     , "    movie-identify            the same, said and not written"
-    , "    movie-rename [--dry-run]  staging to buffer, by UNIDORK_FORMAT_MOVIE"
+    , "    movie-rename [--dry-run]  staging to buffer, by FILEBORT_FORMAT_MOVIE"
     , "    movie-assign FILE_ID TMDB_ID   say by hand which movie a file is"
     , "    movie-move [FOLDER] [--dry-run]   buffer to library"
     , "    movie-reconcile  tv-reconcile     probe the buffer again, after changing it by hand"
@@ -76,29 +78,40 @@ usage =
     , "    keys                      is each key there, and does its service accept it; no key is printed"
     , "    pending                   the movie files resolve could not place, with what TMDB offered"
     , "    status                    counts of files by stage, movies, shows, caches, and the backups"
-    , "    backup [--init|--list|--auto]   dump the database into UNIDORK_BACKUP_DIR (pg_dump -Fc)"
+    , "    backup [--init|--list|--auto]   dump the database into FILEBORT_BACKUP_DIR (pg_dump -Fc)"
     , "    sweep-missing             delete the retired rows"
     , ""
     , "filebort plan movies|tv --intake DIR --buffer DIR --tmdb-token-file PATH [--format TEXT] [--state DIR]"
     , "    what rename would do, with no database"
     , ""
     , "Settings are read from the environment, under uniDork's names:"
-    , "    UNIDORK_DB_HOST UNIDORK_DB_PORT UNIDORK_DB_USER UNIDORK_DB_NAME"
-    , "    UNIDORK_PATH_INTAKE UNIDORK_PATH_BUFFER UNIDORK_PATH_LIBRARY"
-    , "    UNIDORK_PATH_TV_INTAKE UNIDORK_PATH_TV_BUFFER UNIDORK_PATH_TV_LIBRARY"
-    , "    UNIDORK_FORMAT_MOVIE UNIDORK_FORMAT_TV    (uniDork's own when not set)"
-    , "    UNIDORK_TOKEN_TMDB                        a file holding TMDB's v4 read access token"
-    , "    UNIDORK_TOKEN_SUB UNIDORK_TOKEN_FANART    files holding the subdl and fanart.tv keys (both optional)"
-    , "    UNIDORK_TUNE_SUB_LANGS UNIDORK_TUNE_SUB_DELAY_MS UNIDORK_ART_MOVIES UNIDORK_ART_TV"
-    , "    UNIDORK_ART_THROTTLE_TMDB_MS UNIDORK_ART_THROTTLE_FANART_MS UNIDORK_PATH_CONFIG"
-    , "    UNIDORK_BACKUP_DIR UNIDORK_BACKUP_KEEP UNIDORK_BACKUP_AUTO_HOURS UNIDORK_AUTO_BACKUP"
-    , "        with UNIDORK_BACKUP_DIR set, --apply dumps the database first unless a dump is younger than the hours set"
-    , "    UNIDORK_TUNE_SUB_LANGS                    subtitle languages, with commas; en,es,th when not set"
+    , "    FILEBORT_DB_HOST FILEBORT_DB_PORT FILEBORT_DB_USER FILEBORT_DB_NAME"
+    , "    FILEBORT_PATH_INTAKE FILEBORT_PATH_BUFFER FILEBORT_PATH_LIBRARY"
+    , "    FILEBORT_PATH_TV_INTAKE FILEBORT_PATH_TV_BUFFER FILEBORT_PATH_TV_LIBRARY"
+    , "    FILEBORT_FORMAT_MOVIE FILEBORT_FORMAT_TV    (uniDork's own when not set)"
+    , "    FILEBORT_TOKEN_TMDB                        a file holding TMDB's v4 read access token"
+    , "    FILEBORT_TOKEN_SUB FILEBORT_TOKEN_FANART    files holding the subdl and fanart.tv keys (both optional)"
+    , "    FILEBORT_TUNE_SUB_LANGS FILEBORT_TUNE_SUB_DELAY_MS FILEBORT_ART_MOVIES FILEBORT_ART_TV"
+    , "    FILEBORT_ART_THROTTLE_TMDB_MS FILEBORT_ART_THROTTLE_FANART_MS FILEBORT_PATH_CONFIG"
+    , "    FILEBORT_BACKUP_DIR FILEBORT_BACKUP_KEEP FILEBORT_BACKUP_AUTO_HOURS FILEBORT_AUTO_BACKUP"
+    , "        with FILEBORT_BACKUP_DIR set, --apply dumps the database first unless a dump is younger than the hours set"
+    , "    FILEBORT_TUNE_SUB_LANGS                    subtitle languages, with commas; en when not set"
+    , "    each of these is read as UNIDORK_... when FILEBORT_... is not set, so the program runs in uniDork's devshell as it is"
     , "    FILEBORT_PSQL FILEBORT_FFPROBE FILEBORT_CURL FILEBORT_RSYNC FILEBORT_PG_DUMP FILEBORT_PG_RESTORE   where those programs are, when not on the PATH"
     ]
 
 failed :: String -> IO a
 failed why = hPutStrLn stderr ("filebort: " <> why) >> exitFailure
+
+-- | A setting. FILEBORT_X, or uniDork's UNIDORK_X when that is not
+-- set. The names after the prefix are uniDork's. FILEBORT_PSQL and
+-- the other five that say where a program is have no uniDork name.
+lookupEnv :: String -> IO (Maybe String)
+lookupEnv name = do
+  own <- Environment.lookupEnv name
+  case (own, drop (length ("FILEBORT_" :: String)) name) of
+    (Nothing, rest) | take 9 name == "FILEBORT_" -> Environment.lookupEnv ("UNIDORK_" <> rest)
+    _ -> pure own
 
 env :: String -> IO String
 env name = lookupEnv name >>= maybe (failed (name <> " is not set")) pure
@@ -112,15 +125,15 @@ strip = reverse . dropWhile (== '/') . reverse
 config :: IO Config
 config =
   Config
-    <$> (strip <$> env "UNIDORK_PATH_INTAKE")
-    <*> (strip <$> env "UNIDORK_PATH_BUFFER")
-    <*> (strip <$> env "UNIDORK_PATH_LIBRARY")
-    <*> (strip <$> env "UNIDORK_PATH_TV_INTAKE")
-    <*> (strip <$> env "UNIDORK_PATH_TV_BUFFER")
-    <*> (strip <$> env "UNIDORK_PATH_TV_LIBRARY")
-    <*> (T.pack <$> envOr "UNIDORK_FORMAT_MOVIE" (T.unpack movieFormat))
-    <*> (T.pack <$> envOr "UNIDORK_FORMAT_TV" (T.unpack tvFormat))
-    <*> (filter (not . T.null) . map T.strip . T.splitOn "," . T.pack <$> envOr "UNIDORK_TUNE_SUB_LANGS" "en,es,th")
+    <$> (strip <$> env "FILEBORT_PATH_INTAKE")
+    <*> (strip <$> env "FILEBORT_PATH_BUFFER")
+    <*> (strip <$> env "FILEBORT_PATH_LIBRARY")
+    <*> (strip <$> env "FILEBORT_PATH_TV_INTAKE")
+    <*> (strip <$> env "FILEBORT_PATH_TV_BUFFER")
+    <*> (strip <$> env "FILEBORT_PATH_TV_LIBRARY")
+    <*> (T.pack <$> envOr "FILEBORT_FORMAT_MOVIE" (T.unpack movieFormat))
+    <*> (T.pack <$> envOr "FILEBORT_FORMAT_TV" (T.unpack tvFormat))
+    <*> (filter (not . T.null) . map T.strip . T.splitOn "," . T.pack <$> envOr "FILEBORT_TUNE_SUB_LANGS" "en")
     <*> envOr "FILEBORT_FFPROBE" "ffprobe"
     <*> envOr "FILEBORT_RSYNC" "rsync"
     <*> pure putStrLn
@@ -128,10 +141,10 @@ config =
 -- | The database, with its tables checked for.
 withStore :: Bool -> (Store.Store -> IO a) -> IO a
 withStore needSchema act = do
-  host <- envOr "UNIDORK_DB_HOST" "localhost"
-  port <- envOr "UNIDORK_DB_PORT" "5434"
-  user <- envOr "UNIDORK_DB_USER" "postgres"
-  name <- envOr "UNIDORK_DB_NAME" "filebort"
+  host <- envOr "FILEBORT_DB_HOST" "localhost"
+  port <- envOr "FILEBORT_DB_PORT" "5434"
+  user <- envOr "FILEBORT_DB_USER" "postgres"
+  name <- envOr "FILEBORT_DB_NAME" "filebort"
   psql <- envOr "FILEBORT_PSQL" "psql"
   let target = (if "/" `isPrefixOf` host then "host=" <> host else "host=" <> host) <> " port=" <> port <> " user=" <> user <> " dbname=" <> name
   bracket (Store.open psql target) Store.close $ \store -> do
@@ -142,23 +155,23 @@ withStore needSchema act = do
 
 tmdb :: IO Raw
 tmdb = do
-  file <- env "UNIDORK_TOKEN_TMDB"
+  file <- env "FILEBORT_TOKEN_TMDB"
   token <- B.filter (not . isSpace) <$> B.readFile file
   when (B.null token) (failed ("the TMDB token file, " <> file <> ", is empty"))
   curl <- envOr "FILEBORT_CURL" "curl"
   live curl token
 
--- | Where dumps of the database go, when UNIDORK_BACKUP_DIR says.
+-- | Where dumps of the database go, when FILEBORT_BACKUP_DIR says.
 backup :: IO (Maybe Backup)
 backup = do
-  dir <- lookupEnv "UNIDORK_BACKUP_DIR"
-  host <- envOr "UNIDORK_DB_HOST" "localhost"
-  port <- envOr "UNIDORK_DB_PORT" "5434"
-  user <- envOr "UNIDORK_DB_USER" "postgres"
-  name <- envOr "UNIDORK_DB_NAME" "filebort"
+  dir <- lookupEnv "FILEBORT_BACKUP_DIR"
+  host <- envOr "FILEBORT_DB_HOST" "localhost"
+  port <- envOr "FILEBORT_DB_PORT" "5434"
+  user <- envOr "FILEBORT_DB_USER" "postgres"
+  name <- envOr "FILEBORT_DB_NAME" "filebort"
   let number var fallback = maybe fallback (\v -> if not (null v) && all (`elem` ['0' .. '9']) v && length v < 6 then read v else fallback) <$> lookupEnv var
-  keep <- number "UNIDORK_BACKUP_KEEP" 10
-  hours <- number "UNIDORK_BACKUP_AUTO_HOURS" 2
+  keep <- number "FILEBORT_BACKUP_KEEP" 10
+  hours <- number "FILEBORT_BACKUP_AUTO_HOURS" 2
   dump <- envOr "FILEBORT_PG_DUMP" "pg_dump"
   restore <- envOr "FILEBORT_PG_RESTORE" "pg_restore"
   pure ((\d -> Backup (strip d) keep hours dump restore [ "-h", host, "-p", port, "-U", user ] name) <$> dir)
@@ -210,9 +223,9 @@ keys = do
               Refused why -> False <$ putStrLn ("  REFUSED by the service: " <> why)
         where
           without = if needed then ". Nothing can be matched without it." else ". " <> label <> " is optional."
-  tmdbOk <- one "TMDB" "UNIDORK_TOKEN_TMDB" Nothing True (maybe [] pure . tmdbShape) tryTmdb
-  _ <- one "subdl" "UNIDORK_TOKEN_SUB" Nothing False (const []) trySubdl
-  _ <- one "fanart.tv" "UNIDORK_TOKEN_FANART" (Just (home <> "/.config/uniDork/fanart-token")) False (const []) tryFanart
+  tmdbOk <- one "TMDB" "FILEBORT_TOKEN_TMDB" Nothing True (maybe [] pure . tmdbShape) tryTmdb
+  _ <- one "subdl" "FILEBORT_TOKEN_SUB" Nothing False (const []) trySubdl
+  _ <- one "fanart.tv" "FILEBORT_TOKEN_FANART" (Just (home <> "/.config/uniDork/fanart-token")) False (const []) tryFanart
   unless tmdbOk exitFailure
 
 net :: IO Net
@@ -222,20 +235,29 @@ net = do
       kinds name fallback = parseKinds . T.pack <$> envOr name fallback
   Net
     <$> envOr "FILEBORT_CURL" "curl"
-    <*> keyFile "UNIDORK_TOKEN_TMDB" Nothing
-    <*> keyFile "UNIDORK_TOKEN_SUB" Nothing
-    <*> keyFile "UNIDORK_TOKEN_FANART" (Just (home <> "/.config/uniDork/fanart-token"))
-    <*> number "UNIDORK_TUNE_SUB_DELAY_MS" 2000
-    <*> number "UNIDORK_ART_THROTTLE_TMDB_MS" 250
-    <*> number "UNIDORK_ART_THROTTLE_FANART_MS" 500
-    <*> kinds "UNIDORK_ART_MOVIES" "poster"
-    <*> kinds "UNIDORK_ART_TV" "banner"
+    <*> keyFile "FILEBORT_TOKEN_TMDB" Nothing
+    <*> keyFile "FILEBORT_TOKEN_SUB" Nothing
+    <*> keyFile "FILEBORT_TOKEN_FANART" (Just (home <> "/.config/uniDork/fanart-token"))
+    <*> number "FILEBORT_TUNE_SUB_DELAY_MS" 2000
+    <*> number "FILEBORT_ART_THROTTLE_TMDB_MS" 250
+    <*> number "FILEBORT_ART_THROTTLE_FANART_MS" 500
+    <*> kinds "FILEBORT_ART_MOVIES" "poster"
+    <*> kinds "FILEBORT_ART_TV" "banner"
 
 -- | The library's roots: the lines of the file given, or of the one
--- UNIDORK_PATH_CONFIG names, or the movie library alone.
+-- FILEBORT_PATH_CONFIG names, or the movie library alone.
+--
+-- uniDork's UNIDORK_PATH_CONFIG is read only when the library itself
+-- was named uniDork's way, by UNIDORK_PATH_LIBRARY. uniDork's devshell
+-- sets that file to the real library; a run given another library as
+-- FILEBORT_PATH_LIBRARY is not led back to the real one by it.
 roots :: Config -> Maybe FilePath -> IO [FilePath]
 roots c given = do
-  file <- maybe (lookupEnv "UNIDORK_PATH_CONFIG") (pure . Just) given
+  own <- Environment.lookupEnv "FILEBORT_PATH_CONFIG"
+  libraryOwn <- Environment.lookupEnv "FILEBORT_PATH_LIBRARY"
+  theirs <- if libraryOwn == Nothing then Environment.lookupEnv "UNIDORK_PATH_CONFIG" else pure Nothing
+  let named = case own of Just f -> Just f; Nothing -> theirs
+  file <- maybe (pure named) (pure . Just) given
   case file of
     Nothing -> pure [ cLibrary c ]
     Just f -> map (strip . T.unpack) . filter (not . T.null) . map T.strip . T.lines . T.pack . B.unpack <$> B.readFile f
@@ -254,9 +276,9 @@ verb name rest = case name of
   "check-names" -> staged (\c st -> checkNames c st (fromMaybe 20 (listToMaybe [ k | f <- rest, Just v <- [ dropPrefix "--show=" f ], Just k <- [ readNat v ] ])))
   "keys" -> keys
   "pending" -> withStore True (pending putStrLn)
-  "status" -> withStore True (status putStrLn) >> putStrLn "=== backups ===" >> backup >>= maybe (putStrLn "  (UNIDORK_BACKUP_DIR is not set)") (backupList (putStrLn . ("  " <>)))
+  "status" -> withStore True (status putStrLn) >> putStrLn "=== backups ===" >> backup >>= maybe (putStrLn "  (FILEBORT_BACKUP_DIR is not set)") (backupList (putStrLn . ("  " <>)))
   "backup" -> backup >>= \case
-    Nothing -> failed "UNIDORK_BACKUP_DIR is not set"
+    Nothing -> failed "FILEBORT_BACKUP_DIR is not set"
     Just b
       | "--init" `elem` rest -> backupInit putStrLn b
       | "--list" `elem` rest -> backupList putStrLn b
@@ -330,7 +352,7 @@ pipeline kinds flags = do
       -- uniDork's orchestrator: --apply "takes a throttled auto-backup
       -- first", and goes on with a warning when the backup fails
       when ("--apply" `elem` flags) $ do
-        auto <- envOr "UNIDORK_AUTO_BACKUP" "1"
+        auto <- envOr "FILEBORT_AUTO_BACKUP" "1"
         b <- backup
         case b of
           Just b' | auto == "1" -> backupRun True putStrLn b' >>= \ok -> unless ok (putStrLn "[filebort] WARNING: the backup before this run failed (backup root not mounted?). Going on. Run 'filebort backup --init' with the volume mounted.")

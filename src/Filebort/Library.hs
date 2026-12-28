@@ -137,7 +137,7 @@ indexFolder force cfg store folder = do
                       saveMovie cfg store claim folder nfo video Nothing m
 
 -- | uniDork: movie-index. The roots are the lines of the file
--- UNIDORK_PATH_CONFIG names, as with uniDork.
+-- FILEBORT_PATH_CONFIG names, as with uniDork.
 indexLibrary :: Bool -> Config -> Store -> [FilePath] -> IO ()
 indexLibrary force cfg store roots = do
   cSay cfg "[index] listing library roots"

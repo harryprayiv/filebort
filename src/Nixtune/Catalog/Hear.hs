@@ -41,6 +41,7 @@ import Nixtune.Catalog.Print qualified as Print
 import Nixtune.Catalog.Probe (Facts (..), normal)
 import Nixtune.Catalog.Shelve (Checked (..), Placed (..))
 import Nixtune.Catalog.Verdict (strong)
+import Nixtune.Catalog.Verify (Bench (..))
 
 -- | What the asking needs. There is one only when all of it is set.
 data Ears = Ears
@@ -53,12 +54,9 @@ data Ears = Ears
   -- catalog runs
   }
 
--- | From what the verifier was given: fpcalc, curl, whether
--- MusicBrainz may be asked (a contact was given), the AcoustID
--- application key and the asker's own key.
-ears :: Maybe FilePath -> Curl -> Bool -> Maybe ByteString -> Maybe ByteString -> IO (Maybe Ears)
-ears fpcalc curl musicBrainz key user = case (fpcalc, key, musicBrainz) of
-  (Just program, Just k, True) -> Just . Ears program curl k user <$> newIORef M.empty
+ears :: Bench -> IO (Maybe Ears)
+ears b = case (bFpcalc b, bKey b, bMusicBrainz b) of
+  (Just fpcalc, Just key, True) -> Just . Ears fpcalc (bCurl b) key (bUser b) <$> newIORef M.empty
   _ -> pure Nothing
 
 untext :: ByteString -> String

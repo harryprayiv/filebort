@@ -147,8 +147,8 @@ fixSubs dry cfg net store = do
   case () of
     _
       | not mounted -> cSay cfg ("[subs] buffer root not mounted, refusing: " <> cBuffer cfg)
-      | null (cSubLangs cfg) -> cSay cfg "[subs] no languages configured (UNIDORK_TUNE_SUB_LANGS)"
-      | not dry, Nothing <- nSubToken net -> cSay cfg "[subs] no sub token readable (UNIDORK_TOKEN_SUB)"
+      | null (cSubLangs cfg) -> cSay cfg "[subs] no languages configured (FILEBORT_TUNE_SUB_LANGS)"
+      | not dry, Nothing <- nSubToken net -> cSay cfg "[subs] no sub token readable (FILEBORT_TOKEN_SUB)"
       | otherwise -> do
           unless (not dry) (cSay cfg "[subs] DRY RUN: no files will be created")
           let loop lastId checked fetched = do

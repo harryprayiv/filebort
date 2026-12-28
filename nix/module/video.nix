@@ -87,23 +87,23 @@ let
   postgres = config.services.postgresql.package;
 
   environment = {
-    UNIDORK_DB_HOST = "/run/postgresql";
-    UNIDORK_DB_PORT = toString config.services.postgresql.settings.port;
-    UNIDORK_DB_USER = cfg.user;
-    UNIDORK_DB_NAME = cfg.user;
-    UNIDORK_PATH_INTAKE = cfg.movies.intake;
-    UNIDORK_PATH_BUFFER = cfg.movies.buffer;
-    UNIDORK_PATH_LIBRARY = cfg.movies.library;
-    UNIDORK_PATH_TV_INTAKE = cfg.tv.intake;
-    UNIDORK_PATH_TV_BUFFER = cfg.tv.buffer;
-    UNIDORK_PATH_TV_LIBRARY = cfg.tv.library;
-    UNIDORK_FORMAT_MOVIE = cfg.movies.format;
-    UNIDORK_FORMAT_TV = cfg.tv.format;
-    UNIDORK_TUNE_SUB_LANGS = lib.concatStringsSep "," cfg.subtitles.languages;
-    UNIDORK_TUNE_SUB_DELAY_MS = toString cfg.subtitles.delayMs;
-    UNIDORK_ART_MOVIES = lib.concatStringsSep "," cfg.artwork.movies;
-    UNIDORK_ART_TV = lib.concatStringsSep "," cfg.artwork.tv;
-    UNIDORK_AUTO_BACKUP = if cfg.backup.dir != null then "1" else "0";
+    FILEBORT_DB_HOST = "/run/postgresql";
+    FILEBORT_DB_PORT = toString config.services.postgresql.settings.port;
+    FILEBORT_DB_USER = cfg.user;
+    FILEBORT_DB_NAME = cfg.user;
+    FILEBORT_PATH_INTAKE = cfg.movies.intake;
+    FILEBORT_PATH_BUFFER = cfg.movies.buffer;
+    FILEBORT_PATH_LIBRARY = cfg.movies.library;
+    FILEBORT_PATH_TV_INTAKE = cfg.tv.intake;
+    FILEBORT_PATH_TV_BUFFER = cfg.tv.buffer;
+    FILEBORT_PATH_TV_LIBRARY = cfg.tv.library;
+    FILEBORT_FORMAT_MOVIE = cfg.movies.format;
+    FILEBORT_FORMAT_TV = cfg.tv.format;
+    FILEBORT_TUNE_SUB_LANGS = lib.concatStringsSep "," cfg.subtitles.languages;
+    FILEBORT_TUNE_SUB_DELAY_MS = toString cfg.subtitles.delayMs;
+    FILEBORT_ART_MOVIES = lib.concatStringsSep "," cfg.artwork.movies;
+    FILEBORT_ART_TV = lib.concatStringsSep "," cfg.artwork.tv;
+    FILEBORT_AUTO_BACKUP = if cfg.backup.dir != null then "1" else "0";
     # The program is built to run the music side on every core with no
     # limit on its heap. This side is held to one core and 256 MB, as
     # it was built before the music side came in.
@@ -116,9 +116,9 @@ let
     FILEBORT_RSYNC = "${pkgs.rsync}/bin/rsync";
   }
   // lib.optionalAttrs (cfg.backup.dir != null) {
-    UNIDORK_BACKUP_DIR = cfg.backup.dir;
-    UNIDORK_BACKUP_KEEP = toString cfg.backup.keep;
-    UNIDORK_BACKUP_AUTO_HOURS = toString cfg.backup.everyHours;
+    FILEBORT_BACKUP_DIR = cfg.backup.dir;
+    FILEBORT_BACKUP_KEEP = toString cfg.backup.keep;
+    FILEBORT_BACKUP_AUTO_HOURS = toString cfg.backup.everyHours;
   };
 
   # A key's name as a credential and the file it is read from.
@@ -132,9 +132,9 @@ let
   # The program with each key's setting pointed at the credential
   # systemd made of it.
   run = pkgs.writeShellScript "filebort-with-keys" ''
-    export UNIDORK_TOKEN_TMDB="$CREDENTIALS_DIRECTORY/tmdb"
-    ${lib.optionalString (cfg.subdlKeyFile != null) ''export UNIDORK_TOKEN_SUB="$CREDENTIALS_DIRECTORY/subdl"''}
-    export UNIDORK_TOKEN_FANART="$CREDENTIALS_DIRECTORY/fanart"
+    export FILEBORT_TOKEN_TMDB="$CREDENTIALS_DIRECTORY/tmdb"
+    ${lib.optionalString (cfg.subdlKeyFile != null) ''export FILEBORT_TOKEN_SUB="$CREDENTIALS_DIRECTORY/subdl"''}
+    export FILEBORT_TOKEN_FANART="$CREDENTIALS_DIRECTORY/fanart"
     exec ${lib.getExe package} "$@"
   '';
 
@@ -224,12 +224,13 @@ in
     subtitles = {
       languages = mkOption {
         type = types.listOf types.str;
-        default = [
+        default = [ "en" ];
+        example = [
           "en"
           "es"
           "th"
         ];
-        description = "The languages every movie should have a subtitle file in.";
+        description = "The languages every movie should have a subtitle file in, as two-letter codes.";
       };
       delayMs = mkOption {
         type = types.ints.unsigned;

@@ -1,6 +1,6 @@
 # filebort handoff
 
-Written 2026-12-27, last changed 00:45 on 2026-12-28. The spec is `.inference/filebort.allium`; its DIRECTION section holds the same decisions and plan as this file, and the two must be changed together. The music half has a spec of its own, `.inference/filebort-music.allium`, which is nixtune's catalog spec carried over.
+Written 2026-12-27, last changed 14:30 on 2026-12-28. The spec is `.inference/filebort.allium`; its DIRECTION section holds the same decisions and plan as this file, and the two must be changed together. The music half has a spec of its own, `.inference/filebort-music.allium`, which is nixtune's catalog spec carried over.
 
 ## What filebort is
 
@@ -142,6 +142,39 @@ A FAULT FOUND IN THAT RUN, in filebort, and mended 00:30. Thirty of the forty mo
 Mended: filebort now reads a kept search in uniDork's envelope or bare, gives a failure uniDork recorded as that failure without asking again (as uniDork does), asks again for a row it cannot read, and keeps what it asks in uniDork's envelope with TMDB's body untouched inside. This is for both search caches (movies and TV). The season cache and the kept details were already as uniDork has them. Files: `src/Filebort/Tmdb.hs`, `src/Filebort/Database.hs`, `test/PlanSpec.hs`. Tried here on GHC 9.4.7: built from nothing with no warnings in the program or the tests, 396 tests; against a database with three rows written as uniDork writes them: the answer was used and TMDB not asked, the recorded failure was given, the empty row was asked for again and kept in the envelope; the scratch run of E2 and the first fixture again, nothing changed. NOT TRIED: his build, and his database.
 
 Not known from that run, to be compared with uniDork (section E3): whether filebort now says of each of those files what uniDork says; and the 17 `movie.nfo` files in the library that the nfo stage `would update` (copies of Django Unchained, Project Hail Mary, The Spy Who Loved Me, The Master, Iron Man 3, Dune Part Two, Pacific Rim), which is either stamps gone stale since new copies came in, in which case uniDork would update the same 17, or a difference between the two programs.
+
+Tried on winsmuth by Harry, 2026-12-28 00:50, with the 00:30 files built by his Nix: section E3.
+
+Resolve: the same. `has no results` is in filebort's output 0 times. uniDork said something of 36 files and filebort of 38, and the 36 lines are the same in both, word for word. The two that are filebort's alone are the Harry Potter episodes, which uniDork has not probed. The two copies of Gods and Monsters are in neither list: the dry run of 23:53 matched them in the copy. That is by design in both programs: `resolve` is not one of the stages a pipeline dry run holds back, so a dry run records a match it finds (uniDork's stage table has `resolve|no`). The delivery of 00:45 said uniDork's resolve dry run "writes no match"; that was wrong as a statement of what it can do. In this run it found none to write: all 36 stayed unmatched.
+
+NFO stamps: NOT the same, cause NOT KNOWN. uniDork would update 0 `movie.nfo` files and filebort 17, the same 17 as at 23:53: every copy of seven movies. Read against uniDork's source since: the two programs ask the database the same questions, cluster the copies the same way, score and label them the same way and skip the same failed inserts. One thing stands out and is only a lead: if those seven have the TMDB ids they have on TMDB (Project Hail Mary 687163, Django Unchained 68718, Iron Man 3 68721, The Master 68722, Pacific Rim 68726, The Spy Who Loved Me 691, Dune Part Two 693134), they are next to each other when the ids are sorted as text, which is the order both programs work through the movies in. uniDork works in database sessions of 32 movies and, when a session fails twice, passes over the rest of it (`[versions] session failed twice, skipping chunk`). filebort has no sessions. A session failing at Project Hail Mary would leave exactly these seven without version rows in uniDork's database, so uniDork would want no stamp on them and filebort would. Section E4 has the commands that say whether that is it.
+
+Tried on winsmuth by Harry, 2026-12-28 05:55: section E4. The lead was right, and the NFO difference is settled. uniDork's own output from E3 has `[versions] session failed: Error response from postgres; retrying once after settle`, then `session failed twice, skipping chunk`, then `WARNING: 1 session(s) failed after retry`. uniDork's database has no version rows at all for the seven movies; filebort's copy has 17, one for every copy. The NFO of The Master has no stamp lines in it now. So: one of uniDork's 34 sessions fails at Project Hail Mary (tmdb 687163), uniDork passes over the rest of that session, and the seven movies from there to the session's end have never been given their version stamps. filebort has no sessions, works all seven out, and would write the 17 stamps uniDork was meant to write. This is filebort doing more than uniDork does, not differently: what it would write for those seven is in the same form as the 2448 stamps the library already carries. Which statement PostgreSQL refuses for uniDork at that movie is NOT KNOWN and was not looked for; filebort's run over the same movie ended without a refusal.
+
+What the first real run on this library would do, read from the dry run of 23:53 and this: rename the two copies of Gods and Monsters; fetch subtitles for Mutiny (2026); write version stamps into those 17 `movie.nfo` files; nothing else. Mutiny is not moved, because the library already has its folder.
+
+One thing in those rows that is about the library and not the program: the 2.1 GB copy filed as Dune Part Two runs 126 minutes, 40 short of the other two.
+
+Said by Harry, 2026-12-28 13:33: "Keep going. I'm not sure why you stopped but please don't stop pushing until this project is release ready. We have lots of work to do to disentangle this from nixtune and incorporating it into neoblade once properly tested against real music, TV, and movies. I'm happy that we exceeded unidork's capabilities but that is only 1/3 of the picture. We still need this FileBort database that allows Kodi and Nixtune to have files that are organized, renamed, and scraped for the extra metadata that we have come to use to make better decisions with how we present the media as well as organize it."
+
+Done 2026-12-28 14:30 on that word, none of it needing a test of his first:
+
+- Read against nixtune as it is published (branch `mixer`, commit bd67097 of 2026-12-25). filebort's 28 music modules were compared with it file by file. `Hear.hs` and one line of `Catalog.hs` had been changed here for no remaining reason and are put back to nixtune's text. What differs now is `Settings.hs` (the program's name, the default database and scratch directory), two messages in `Catalog.hs`, and `Crc.hs` (one function added). nixtune's player module never names the catalog's package or options; it reaches a catalog only over HTTP at `services.nixtune.catalog.url`. So the two come apart at one place, nixtune's flake.
+- nixtune's side of step 3, as four files for the nixtune repository, HELD by Harry until parity: `flake.nix` (filebort as an input; `nixosModules.catalog` is `filebort.nixosModules.default`; `packages.nixtune-catalog` and its check gone; the catalog rehearsal on `services.filebort.music`), `README.md` (the catalog's passages), `nix/module/default.nix` (one option's description), `.inference/nixtune-catalog.allium` (a pointer to `filebort-music.allium`). To be removed there by him at the same time: `packages/nixtune-catalog` and `nix/module/catalog.nix`. The input's URL is `github:harryprayiv/filebort`, so filebort has to be there first.
+- Step 4, the renaming: each movie and TV setting is `FILEBORT_X`, and uniDork's `UNIDORK_X` is read where that is not set, so every command in this file still works as written. The module sets the new names. The default subtitle language is `en` alone, in the program and in the module; `blade.nix` now names `en`, `es`, `th`, so blade is as before. CHANGED BEHAVIOUR to know: in a shell that sets no subtitle languages the program used to fetch en, es and th and now fetches en. `UNIDORK_PATH_CONFIG` is read only when the library was given as `UNIDORK_PATH_LIBRARY`: a run given `FILEBORT_PATH_LIBRARY` is no longer led to uniDork's roots file.
+- `README.md` and `LICENSE` (AGPL 3) are in the repository.
+
+Tried here on GHC 9.4.7: built from nothing, no warnings in the program or the tests, 396 tests; the scratch run with uniDork's names, originals unchanged; the index given its library by the new name with uniDork's roots file still exported: it scanned the new library and not the decoy; the module evaluated with the new names and with nixtune's catalog rehearsal settings. NOT TRIED: his build; nixtune's `nix flake check` with the held files.
+
+What is left before a release, in order, and whose move each is:
+
+1. Harry: `filebort keys`, and section E2, the real run on links. These are the last tests on winsmuth.
+2. Harry: step 1, movies and TV on blade, dry runs first. The held `flake.nix` and `blade.nix` for neoblade-config go in together.
+3. Harry, with filebort on blade from step 2: the music parity commands (section "Parity"), filebort beside nixtune's catalog on the live database.
+4. Harry: filebort published where nixtune's flake can fetch it, then the four held nixtune files and the two removals.
+5. Claude, needing Harry's current `modules/system/catalog.nix` from neoblade-config: that file and `hosts/blade.nix` moved from `services.nixtune-catalog` to `services.filebort.music`, for the switch.
+6. Harry: the switch on blade (section "Switching blade's music to filebort").
+7. Claude, not started: one front door for what both halves know. Today the movie and TV database and the music database are two databases with two sets of verbs, and only the music half answers a player over HTTP. Kodi gets what it needs from files (NFO, artwork, version stamps). What a single `filebort status` and a read-only api over the movie and TV database should say is Harry's to decide before it is built.
 
 Also seen: `[subs]` passes over eight buffer folders that are gone; `[move]` will not move Mutiny (2026) because the library already has that folder; 7 library folders have no poster and 69 shows no banner on offer. Whether fanart.tv accepted the key is not shown by `no banner`; `filebort keys` says.
 
@@ -298,7 +331,7 @@ The first `grep` must print 0: no file renamed, moved or rewritten. The second c
 
 ### E3. Does it say what uniDork says of the same files
 
-After the mend of 00:30. uniDork's two commands here are dry runs of stages that write no file; `versions` writes its tables in uniDork's database, as on any run of yours. filebort works on the copy.
+After the mend of 00:30. uniDork's two commands here are dry runs of stages that write no file. `resolve` records a match in uniDork's database when it finds one, and `versions` writes its tables there, both as on any run of yours. filebort works on the copy.
 
 winsmuth, in uniDork's dev shell:
 ```fish
@@ -324,6 +357,23 @@ diff /tmp/unidork-nfo-lines.txt /tmp/filebort-nfo-lines.txt
 ```
 
 `diff` printing nothing means both programs would update the same NFO files. None of these outputs has a key in it.
+
+### E4. Why the two differ on 17 NFO stamps
+
+Reads only: uniDork's output from E3, the version rows of the seven movies in each database, and the stamp lines one of the NFO files has now.
+
+winsmuth, in uniDork's dev shell:
+```fish
+grep -c "session done" /tmp/unidork-nfo.txt
+grep -i -E "failed|warning" /tmp/unidork-nfo.txt
+psql -At -d dork -c "select me.tmdb_id, mv.folder_checksum, me.label, mv.version_label, mv.is_default from movie_editions me join movie_versions mv using (edition_id) where me.tmdb_id = any(array[687163, 68718, 68721, 68722, 68726, 691, 693134]::text[]) order by 1, 2" > /tmp/versions-unidork.txt
+psql -At -d filebort_test -c "select me.tmdb_id, mv.folder_checksum, me.label, mv.version_label, mv.is_default from movie_editions me join movie_versions mv using (edition_id) where me.tmdb_id = any(array[687163, 68718, 68721, 68722, 68726, 691, 693134]::text[]) order by 1, 2" > /tmp/versions-filebort.txt
+wc -l /tmp/versions-unidork.txt /tmp/versions-filebort.txt
+diff /tmp/versions-unidork.txt /tmp/versions-filebort.txt
+grep -n -E "videoasset|videoversion" "/home/bismuth/NAS/video/_Movies/The Master (2012) [1.9 GB.1080p.x264.8b.137min] ~3172956F/movie.nfo"
+```
+
+filebort's file should have 17 lines; if it has none, the ids above are not the ones in the database and the lead is wrong. If uniDork's file has none or fewer, uniDork never worked those movies out, and its own output (the second line) says why. If both have 17 and `diff` prints lines, those lines are the difference between the two programs. The last line prints the stamp the NFO has now, or nothing if it has none.
 
 ### E2. A real run, on links in /tmp
 
@@ -461,6 +511,7 @@ Not to be done yet (decision 11). Written down so that the order is not worked o
 
 ## Where things are
 
+- `README.md`, `LICENSE`: for someone who is not Harry.
 - `flake.nix`, `default.nix`, `filebort.cabal`: the build.
 - `app/FilebortMain.hs`: the verbs of both sides, the pipelines, the video settings.
 - `src/Filebort/`: movies and TV. `Stages` (probe, resolve, rename, sweep, move), `Library` (index, versions, nfo), `Subdl`, `Art`, `Upkeep` (pending, status, backup, repath), `Recheck` (check-names), `Keys` (keys), `Database` and `Tables` (uniDork's schema and statements), `Tmdb`, `Fetch` (curl, with keys kept off the command line), and the pure parts: `Release`, `Episode`, `Naming`, `Format`, `Resolve`, `Versions`, `Index`, `Nfo`, `Xml`, `VideoFacts`, `LocalSubs`, `Plan`.

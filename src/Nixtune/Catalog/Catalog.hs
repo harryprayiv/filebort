@@ -229,7 +229,7 @@ serve s = do
   recount board db
   drySaid <- newIORef False
   -- What names new music from its sound, when there is all it takes.
-  hearing <- maybe (pure Nothing) (\b -> ears (bFpcalc b) (bCurl b) (bMusicBrainz b) (bKey b) (bUser b)) verifying
+  hearing <- maybe (pure Nothing) ears verifying
   forM_ (places s) $ \_ ->
     say
       ( case hearing of

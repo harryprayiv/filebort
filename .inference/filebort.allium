@@ -199,6 +199,18 @@ rule Parity {
 }
 
 rule Step3_NixtuneTakesFilebort {
+    -- WRITTEN 2026-12-28, as files for nixtune that the owner holds:
+    -- flake.nix (the filebort input; nixosModules.catalog is
+    -- filebort.nixosModules.default; the package and its check gone;
+    -- the catalog rehearsal on services.filebort.music), README.md,
+    -- nix/module/default.nix (one description), and
+    -- .inference/nixtune-catalog.allium as a pointer. To be removed
+    -- there by him: packages/nixtune-catalog, nix/module/catalog.nix.
+    -- nixtune's player module never named the catalog's package or
+    -- options: it reaches a catalog at services.nixtune.catalog.url.
+    -- Tried: the rehearsal's settings evaluated on filebort's module.
+    -- NOT TRIED: nixtune's `nix flake check` with these files, which
+    -- needs filebort where the input's URL says it is.
     requires: Parity
     ensures: nixtune's flake has filebort as an input; nixtune's nixosModules.catalog is filebort's music half
     ensures: packages/nixtune-catalog and nix/module/catalog.nix are gone from nixtune
@@ -230,6 +242,14 @@ rule Step4_OneFrontDoor {
     requires: Step3
     -- Done already, 2026-12-27 15:05: one module with a video part and
     -- a music part; one program with `filebort music ...`.
+    -- DONE 2026-12-28: each video setting is FILEBORT_X, with uniDork's
+    -- UNIDORK_X read where it is not set; the default subtitle
+    -- language is en alone (program and module), and blade.nix names
+    -- his three; README.md and LICENSE are in. UNIDORK_PATH_CONFIG is
+    -- read only when the library was given as UNIDORK_PATH_LIBRARY, so
+    -- a run given FILEBORT_PATH_LIBRARY is not led to uniDork's roots
+    -- file (rule ScratchRun's hazard, closed for the new names).
+    -- Tried: both in the workspace.
     ensures: the video settings are named for filebort, not uniDork; his own defaults (the subtitle languages
              en, es, th; the formats) are options with neutral defaults; a README and a LICENSE file
     ensures: optionally, Kodi is told to scan after a move
@@ -347,9 +367,11 @@ rule MusicIsHere {
              suspects copies keys albums shelved names tidy untidy relist want
     ensures: `filebort music run` puts new music away, reads, checks and measures the library, as
              nixtune-catalog run does: the same code, the same stages, the same tables
-    ensures: the modules are the catalog's as of 2026-12-25, changed only where a message names the
-             program (`filebort music VERB`), the default database (filebort-music), the default
-             scratch directory, and Hear, whose `ears` takes the verifier's fields and not its Bench
+    ensures: the modules are the catalog's as of nixtune's branch mixer, bd67097 (2026-12-25), changed only
+             where a message names the program (`filebort music VERB`), the default database
+             (filebort-music), the default scratch directory, and Crc, which has crcOfFileWith added.
+             Compared file by file with that commit on 2026-12-28: Catalog (2 messages), Settings
+             (names and defaults), Crc (the addition), and nothing else differs
     ensures: the catalog's 307 tests are here and run in the build
     ensures: the program is linked threaded and uses every core with no limit on its heap, as the
              catalog is; the video unit holds itself to 256 MB with GHCRTS=-M256m
@@ -926,9 +948,48 @@ rule Service {
 --   on 9.4.7, no warnings in program or tests, 396 tests; the kept
 --   rows tried; the scratch run and the first fixture unchanged.
 --   Not yet built or run by the owner.
---   OPEN: whether filebort now says of each file what uniDork says,
---   and whether the 17 movie.nfo the nfo stage "would update" are the
---   ones uniDork would update (the handoff's section E3).
+--   00:50, winsmuth, by the owner, the 00:30 files built by his Nix,
+--   the handoff's section E3.
+--   RESOLVE THE SAME: "has no results" 0 times; uniDork's 36 lines
+--   and 36 of filebort's 38 are the same word for word; the other two
+--   are the Harry Potter episodes, which uniDork has not probed. Gods
+--   and Monsters is in neither: the 23:53 dry run matched both copies
+--   in the copy, because resolve is not held back by a pipeline dry
+--   run in either program (uniDork's stage table: resolve|no).
+--   NFO STAMPS NOT THE SAME, CAUSE NOT KNOWN: uniDork would update 0
+--   movie.nfo, filebort 17, every copy of seven movies. The source of
+--   both read again: same questions asked, same clustering, scores,
+--   labels, and the same failed inserts passed over. A lead only: by
+--   the ids TMDB gives them the seven are next to each other in text
+--   order of tmdb_id, and uniDork works in sessions of 32 movies,
+--   passing over the rest of a session that fails twice
+--   (Versions.runGroupChunkSafe). filebort has no sessions. The
+--   handoff's section E4 reads uniDork's output and both databases to
+--   say whether that is it.
+--   05:55, winsmuth, by the owner, section E4. IT IS. uniDork's own
+--   output: "[versions] session failed: Error response from postgres;
+--   retrying once after settle", "session failed twice, skipping
+--   chunk", "WARNING: 1 session(s) failed after retry". uniDork's
+--   database has no version row for any of the seven movies; the copy
+--   has 17. The Master's movie.nfo has no stamp lines. One of
+--   uniDork's 34 sessions fails at tmdb 687163 and the seven movies
+--   from there to the session's end have never been stamped by it.
+--   filebort works them out and would write the 17 stamps: more than
+--   uniDork does, in the form uniDork's other 2448 stamps have. NFO
+--   STAMPS SETTLED. Which statement PostgreSQL refuses for uniDork is
+--   not known and was not looked for.
+--   So the first real run on this library, as read from 23:53 and
+--   this: two renames (Gods and Monsters), subtitles for Mutiny, 17
+--   NFO stamps, and nothing else.
+--   Not yet seen from the owner: `filebort keys`; the handoff's
+--   section E2 (a real run on links).
+--   2026-12-28 13:33, the owner: "Keep going ... please don't stop
+--   pushing until this project is release ready." 14:30: nixtune's
+--   published branch read and compared (rule MusicIsHere); nixtune's
+--   side of Step3 written and held; Step4's renaming done; README and
+--   LICENSE in. Built from nothing on 9.4.7, no warnings, 396 tests;
+--   scratch run with uniDork's names unchanged; the new names tried.
+--   Not yet built by the owner.
 -- NOT TRIED: the music side with fpcalc, AcoustID,
 -- MusicBrainz or Essentia; the api over HTTP; the parity checks of
 -- rule Parity; the switch of rule SwitchMusicOnBlade.

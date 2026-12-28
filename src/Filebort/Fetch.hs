@@ -26,8 +26,8 @@ data Net = Net
   , nTmdbToken, nSubToken, nFanartToken :: !(Maybe Text)
   , nSubDelayMs, nTmdbThrottleMs, nFanartThrottleMs :: !Int
   , nArtMovies, nArtTv :: ![Text]
-  -- ^ the kinds of artwork wanted, as UNIDORK_ART_MOVIES and
-  -- UNIDORK_ART_TV give them
+  -- ^ the kinds of artwork wanted, as FILEBORT_ART_MOVIES and
+  -- FILEBORT_ART_TV give them
   }
 
 pause :: Int -> IO ()

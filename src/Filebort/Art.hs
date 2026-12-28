@@ -159,7 +159,7 @@ summary dry cfg label stats = readIORef stats >>= \x -> cSay cfg ("[" <> label <
 -- | uniDork: Art.movies (movie-artwork).
 movieArtwork :: Bool -> Config -> Net -> Store -> IO ()
 movieArtwork dry cfg net store = do
-  kinds <- kindsOf cfg "artwork" "UNIDORK_ART_MOVIES" validMovieKinds (nArtMovies net)
+  kinds <- kindsOf cfg "artwork" "FILEBORT_ART_MOVIES" validMovieKinds (nArtMovies net)
   unless (null kinds) $ do
     ensureSchema store
     cSay cfg ("[artwork] kinds: " <> T.unpack (T.intercalate ", " kinds))
@@ -212,11 +212,11 @@ showRoots cfg = do
 -- is written to the show's row, so the next run does not ask again.
 tvArtwork :: Bool -> Config -> Net -> Store -> IO ()
 tvArtwork dry cfg net store = do
-  kinds <- kindsOf cfg "tv-artwork" "UNIDORK_ART_TV" validTvKinds (nArtTv net)
+  kinds <- kindsOf cfg "tv-artwork" "FILEBORT_ART_TV" validTvKinds (nArtTv net)
   unless (null kinds) $ do
     ensureSchema store
     cSay cfg ("[tv-artwork] kinds: " <> T.unpack (T.intercalate ", " kinds))
-    when ("banner" `elem` kinds && nFanartToken net == Nothing) (cSay cfg "[tv-artwork] banner requested but no fanart.tv key (UNIDORK_TOKEN_FANART); banners will fail")
+    when ("banner" `elem` kinds && nFanartToken net == Nothing) (cSay cfg "[tv-artwork] banner requested but no fanart.tv key (FILEBORT_TOKEN_FANART); banners will fail")
     roots <- showRoots cfg
     cSay cfg ("[tv-artwork] " <> show (length roots) <> " show folder(s)")
     meta <- query store [] "SELECT tmdb_show_id::text, COALESCE(tvdb_id, ''), details_json FROM shows"

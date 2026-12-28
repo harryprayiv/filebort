@@ -30,6 +30,10 @@
 --                     The movie and TV side uses it to say how a long
 --                     read is going. crcOfFile is the same; nixtune's
 --                     copy of Crc does not have the new function.
+--   compared 2026-12-28 with nixtune's branch mixer at bd67097: of the
+--                     28 modules only Settings (names, defaults),
+--                     Catalog (two messages) and Crc (the addition)
+--                     differ from nixtune's.
 -- WHAT DID NOT CHANGE: every rule below; the tables; the Prometheus
 -- series, still nixtune_catalog_*; the MusicBrainz user agent; the
 -- marker the Psql module leaves in a statement.
