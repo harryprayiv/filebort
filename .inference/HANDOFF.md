@@ -1,6 +1,6 @@
 # filebort handoff
 
-Written 2026-12-27, last changed 23:55 that day. The spec is `.inference/filebort.allium`; its DIRECTION section holds the same decisions and plan as this file, and the two must be changed together. The music half has a spec of its own, `.inference/filebort-music.allium`, which is nixtune's catalog spec carried over.
+Written 2026-12-27, last changed 00:45 on 2026-12-28. The spec is `.inference/filebort.allium`; its DIRECTION section holds the same decisions and plan as this file, and the two must be changed together. The music half has a spec of its own, `.inference/filebort-music.allium`, which is nixtune's catalog spec carried over.
 
 ## What filebort is
 
@@ -135,6 +135,16 @@ Tried on winsmuth by Harry, 23:41, with the 23:30 files built by his Nix: `fileb
 
 Seen in that output: two of the four files in the MOVIES queue are episodes, `Harry.Potter.and.the.Philosophers.Stone.S01E01...` and `...S01E02...`. The movie side will try to match them as a film. What it does with them is in the next dry run's `resolve` and `rename` lines and has to be read before any apply.
 
+Tried on winsmuth by Harry, 23:53: section E, the whole dry run on the copy of his database, with the output on the terminal. It ran to its end. No file was renamed, moved or rewritten (the count is 0). It asked the real TMDB for the first time and was answered: both copies of Gods and Monsters were matched to tmdb:3033 and would be renamed to `Gods and Monsters (1998) [3.6 GB.720p.x264.8b.105min] ~B834D0F7` and `Gods and Monsters (1998) [3.7 GB.1080p.x265.10b.105min] ~70ECB531`. The two Harry Potter episodes in the movies queue were left alone (`no title/year parsed from the name`). The index found the library's 7096 folders, all but 2 known by their folder's checksum, and had nothing to do. The 52 files in the TV queue have no SxxEyy in their names and were left alone.
+
+A FAULT FOUND IN THAT RUN, in filebort, and mended 00:30. Thirty of the forty movies it tried to match said `error: TMDB's answer has no results`, Princess Mononoke and MASH among them. TMDB was not asked about those: uniDork had kept their searches, and filebort misread what uniDork keeps. uniDork keeps a search inside an envelope, `{"key": the title, "response": {"results": [...]}}` (kernel.cache.Cached), and filebort looked for `results` at the top, found none, and called it an error. It also kept its own searches bare, which uniDork cannot read. Nothing was harmed: a dry run writes no match. But every title uniDork had already searched for could not be matched by filebort, on any database restored from uniDork, which is the database blade is to have. The same lines were in the output of section D at 14:04; that check looked only at the `DRY-RUN` lines and so did not see them. The check after section E looked for `FAILED|ERROR|REFUSED` in capitals and so did not see them either.
+
+Mended: filebort now reads a kept search in uniDork's envelope or bare, gives a failure uniDork recorded as that failure without asking again (as uniDork does), asks again for a row it cannot read, and keeps what it asks in uniDork's envelope with TMDB's body untouched inside. This is for both search caches (movies and TV). The season cache and the kept details were already as uniDork has them. Files: `src/Filebort/Tmdb.hs`, `src/Filebort/Database.hs`, `test/PlanSpec.hs`. Tried here on GHC 9.4.7: built from nothing with no warnings in the program or the tests, 396 tests; against a database with three rows written as uniDork writes them: the answer was used and TMDB not asked, the recorded failure was given, the empty row was asked for again and kept in the envelope; the scratch run of E2 and the first fixture again, nothing changed. NOT TRIED: his build, and his database.
+
+Not known from that run, to be compared with uniDork (section E3): whether filebort now says of each of those files what uniDork says; and the 17 `movie.nfo` files in the library that the nfo stage `would update` (copies of Django Unchained, Project Hail Mary, The Spy Who Loved Me, The Master, Iron Man 3, Dune Part Two, Pacific Rim), which is either stamps gone stale since new copies came in, in which case uniDork would update the same 17, or a difference between the two programs.
+
+Also seen: `[subs]` passes over eight buffer folders that are gone; `[move]` will not move Mutiny (2026) because the library already has that folder; 7 library folders have no poster and 69 shows no banner on offer. Whether fanart.tv accepted the key is not shown by `no banner`; `filebort keys` says.
+
 Not tried: the music side with fpcalc, AcoustID, MusicBrainz or Essentia; the music api over HTTP; parity; any unit started; the real TMDB, subdl, fanart.tv (`filebort keys` asks all three); probing and matching a real download (section D, when one is waiting); a whole dry run (section E); a move across two file systems; the systemd unit and the root wrapper; the NAS; blade.
 
 Changed at 12:20: `backup` counts, lists and prunes only dumps named for its own database (`NAME-YYYYmmdd-HHMMSS.dump`), so a folder shared with uniDork's dumps loses none of them. Found while writing the procedure below: uniDork's dev shell exports `UNIDORK_BACKUP_DIR`.
@@ -156,7 +166,7 @@ grep examples /tmp/filebort-build.txt
 ./result/bin/filebort
 ```
 
-`nix log` prints the log of the build that made `result`, whether it was built just now or earlier. The first `grep` must print 0. The second must print `393 examples, 0 failures`. If the first prints more than 0, `grep -B2 -A12 "warning:" /tmp/filebort-build.txt` shows each one; they contain file names and code, no key. Do not check with `nix build -L 2> file`: when nothing has changed Nix builds nothing and the file is empty, which proves nothing. The last command prints the verbs.
+`nix log` prints the log of the build that made `result`, whether it was built just now or earlier. The first `grep` must print 0. The second must print `396 examples, 0 failures`. If the first prints more than 0, `grep -B2 -A12 "warning:" /tmp/filebort-build.txt` shows each one; they contain file names and code, no key. Do not check with `nix build -L 2> file`: when nothing has changed Nix builds nothing and the file is empty, which proves nothing. The last command prints the verbs.
 
 ### B. A copy of uniDork's database
 
@@ -277,13 +287,43 @@ winsmuth, in that shell:
 ```fish
 env UNIDORK_DB_NAME=filebort_test UNIDORK_AUTO_BACKUP=0 ~/git/filebort/result/bin/filebort all --dry-run | tee /tmp/filebort-all.txt
 grep -c -E "RENAMED|promoted ->|  updated:" /tmp/filebort-all.txt
-grep -E "FAILED|ERROR|REFUSED" /tmp/filebort-all.txt
+grep -c -i -E "failed:|error:|refused|abort:" /tmp/filebort-all.txt
+grep -i -E "failed:|error:|refused|abort:" /tmp/filebort-all.txt
 tail -n 4 /tmp/filebort-all.txt
 ```
 
 `tee` shows the output on the terminal and keeps it in the file. For each file it has not seen before the program reads the whole file over the NAS, and says every 30 seconds how far it has got and how fast. How long that takes is in its own lines: each `to probe: N (X GB)` and the index stage's `plan: X GB to hash` give the gigabytes, and on winsmuth over the NAS one gigabyte took about 45 seconds (23 MB/s, measured 23:41).
 
-The first `grep` must print 0: no file renamed, moved or rewritten. The second lists anything that went wrong. This run asks the real TMDB and, for show banners, fanart.tv. The index stage hashes every library folder the database does not already have with a checksum, which on a copy of your database should be few; if it starts hashing the whole library, stop it with Ctrl-C and send the `[index]` lines.
+The first `grep` must print 0: no file renamed, moved or rewritten. The second counts the lines that say something went wrong or was refused, in capitals or not, and the third lists them. Each one is to be read: some are as they should be (a file with no year in its name), and on 2026-12-27 thirty were a fault in filebort. This run asks the real TMDB and, for show banners, fanart.tv. The index stage hashes every library folder the database does not already have with a checksum, which on a copy of your database should be few; if it starts hashing the whole library, stop it with Ctrl-C and send the `[index]` lines.
+
+### E3. Does it say what uniDork says of the same files
+
+After the mend of 00:30. uniDork's two commands here are dry runs of stages that write no file; `versions` writes its tables in uniDork's database, as on any run of yours. filebort works on the copy.
+
+winsmuth, in uniDork's dev shell:
+```fish
+unidork movies --dry-run --only=resolve > /tmp/unidork-resolve.txt
+env UNIDORK_DB_NAME=filebort_test UNIDORK_AUTO_BACKUP=0 ~/git/filebort/result/bin/filebort movies --dry-run --only=resolve > /tmp/filebort-resolve.txt
+grep -c "has no results" /tmp/filebort-resolve.txt
+grep -F " ->  " /tmp/unidork-resolve.txt | sort > /tmp/unidork-resolve-lines.txt
+grep -F " ->  " /tmp/filebort-resolve.txt | sort > /tmp/filebort-resolve-lines.txt
+wc -l /tmp/unidork-resolve-lines.txt /tmp/filebort-resolve-lines.txt
+diff /tmp/unidork-resolve-lines.txt /tmp/filebort-resolve-lines.txt
+```
+
+The first `grep` must print 0. `diff` should print only the four files uniDork has not probed yet, which are in filebort's list alone: the two copies of Gods and Monsters and the two Harry Potter episodes. Any other line is a difference between the two programs.
+
+Then, in that shell:
+```fish
+unidork movies --dry-run --only=versions,nfo > /tmp/unidork-nfo.txt
+env UNIDORK_DB_NAME=filebort_test UNIDORK_AUTO_BACKUP=0 ~/git/filebort/result/bin/filebort movies --dry-run --only=versions,nfo > /tmp/filebort-nfo.txt
+grep -F "would update" /tmp/unidork-nfo.txt | sort > /tmp/unidork-nfo-lines.txt
+grep -F "would update" /tmp/filebort-nfo.txt | sort > /tmp/filebort-nfo-lines.txt
+wc -l /tmp/unidork-nfo-lines.txt /tmp/filebort-nfo-lines.txt
+diff /tmp/unidork-nfo-lines.txt /tmp/filebort-nfo-lines.txt
+```
+
+`diff` printing nothing means both programs would update the same NFO files. None of these outputs has a key in it.
 
 ### E2. A real run, on links in /tmp
 
@@ -425,7 +465,7 @@ Not to be done yet (decision 11). Written down so that the order is not worked o
 - `app/FilebortMain.hs`: the verbs of both sides, the pipelines, the video settings.
 - `src/Filebort/`: movies and TV. `Stages` (probe, resolve, rename, sweep, move), `Library` (index, versions, nfo), `Subdl`, `Art`, `Upkeep` (pending, status, backup, repath), `Recheck` (check-names), `Keys` (keys), `Database` and `Tables` (uniDork's schema and statements), `Tmdb`, `Fetch` (curl, with keys kept off the command line), and the pure parts: `Release`, `Episode`, `Naming`, `Format`, `Resolve`, `Versions`, `Index`, `Nfo`, `Xml`, `VideoFacts`, `LocalSubs`, `Plan`.
 - `src/Nixtune/Catalog/`: music, 28 modules, a copy of nixtune's catalog under the names they have there. `Catalog` (the resident program and its stages), `Settings` (the flags), `Schema` (the tables), `Shelve`, `Name`, `Identify`, `Hear`, `Retag`, `Tidy` (putting new music away and naming it), `Verify`, `Ask`, `Print`, `Verdict` (checking a file's sound against its tags), `Analyse`, `Sound`, `Levels` (measuring), `Api` and `Report` (what a player and Prometheus read), `Machine`, `Pace` (how hard it works), and the tools: `Probe`, `Walk`, `Psql`, `Child`, `Json`, `Flac`, `Crc`, `Ascii`.
-- `test/`: 393 tests, 86 for movies and TV and 307 for music.
+- `test/`: 396 tests, 89 for movies and TV and 307 for music.
 - `nix/module/filebort.nix`: the one module. It imports `music.nix` (`services.filebort.music`) and `video.nix` (`services.filebort.video`), holds `services.filebort.package`, and puts the one `filebort` command on the PATH.
 - `.inference/filebort.allium`: the spec, the decisions, the plan, the test results. `.inference/filebort-music.allium`: the music half's spec.
 - Outside the repository: `flake.nix` and `hosts/blade.nix` for neoblade-config, both held until the tests are done, and `keys-to-blade.sh`.
