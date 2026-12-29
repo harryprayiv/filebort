@@ -138,7 +138,8 @@ let
     exec ${lib.getExe package} "$@"
   '';
 
-  writable = [
+  # The folders a run reads and writes.
+  folders = [
     cfg.movies.intake
     cfg.movies.buffer
     cfg.movies.library
@@ -147,6 +148,55 @@ let
     cfg.tv.library
   ]
   ++ lib.optional (cfg.backup.dir != null) cfg.backup.dir;
+
+  # The deepest directory all of them are under, or "/" when they share
+  # none. The unit is given this one directory to write in, and not the
+  # folders one by one, for a reason found on a real run (2026-12-28):
+  # systemd makes each path in ReadWritePaths a mount of its own inside
+  # the unit, and the kernel refuses to rename a file from one mount to
+  # another ("Invalid cross-device link") even when both are the same
+  # share. A queue, a buffer and a library on one share must be inside
+  # one path of that list for a file to be renamed from one to the next.
+  parts = path: lib.filter (p: p != "") (lib.splitString "/" path);
+  shared =
+    a: b:
+    if a == [ ] || b == [ ] || lib.head a != lib.head b then
+      [ ]
+    else
+      [ (lib.head a) ] ++ shared (lib.tail a) (lib.tail b);
+  under = paths: "/" + lib.concatStringsSep "/" (lib.foldl' shared (parts (lib.head paths)) (map parts (lib.tail paths)));
+  ancestor = under folders;
+
+  # When the folders share nothing but "/": each queue with its buffer,
+  # because a file is always renamed from the one into the other, and
+  # the libraries and the backup folder by themselves. A folder moved
+  # from a buffer into a library on another of these paths is copied by
+  # rsync, which the program does when the rename is refused.
+  apart = lib.unique (
+    lib.concatMap
+      (
+        pair:
+        let
+          a = under pair;
+        in
+        if a == "/" then pair else [ a ]
+      )
+      [
+        [
+          cfg.movies.intake
+          cfg.movies.buffer
+        ]
+        [
+          cfg.tv.intake
+          cfg.tv.buffer
+        ]
+      ]
+    ++ [
+      cfg.movies.library
+      cfg.tv.library
+    ]
+    ++ lib.optional (cfg.backup.dir != null) cfg.backup.dir
+  );
 
   # `sudo filebort status`, `pending`, `movies --dry-run` and the rest,
   # by hand: started as a transient unit under the service's account
@@ -299,6 +349,26 @@ in
       description = "Run every stage and touch no file. The database is written either way.";
     };
 
+    writablePaths = mkOption {
+      type = types.listOf types.str;
+      default = if ancestor == "/" then apart else [ ancestor ];
+      defaultText = lib.literalExpression "the deepest directory the six folders and backup.dir share; when they share none, each queue with its buffer, and the libraries";
+      example = [ "/srv/video" ];
+      description = ''
+        What the unit may write to; everything else on the machine is
+        read-only to it. Each path listed is a mount of its own inside
+        the unit, and a file cannot be renamed from one mount to
+        another. Folders that are on one file system and have a file
+        renamed between them (a queue and its buffer always; a buffer
+        and a library on the same share) must therefore be under ONE of
+        these paths. The default does that whenever the folders share a
+        directory. When they share nothing but "/", each queue is put
+        with its buffer and the libraries are listed by themselves; a
+        folder that then has to cross from a buffer to a library is
+        copied by rsync where it would have been renamed.
+      '';
+    };
+
     schedule = mkOption {
       type = types.nullOr types.str;
       default = null;
@@ -347,7 +417,7 @@ in
       ];
       wants = [ "network-online.target" ];
       requires = [ "postgresql.target" ];
-      unitConfig.RequiresMountsFor = writable;
+      unitConfig.RequiresMountsFor = folders;
       inherit environment;
       serviceConfig = {
         Type = "oneshot";
@@ -364,7 +434,7 @@ in
         PrivateTmp = true;
         ProtectSystem = "strict";
         ProtectHome = "read-only";
-        ReadWritePaths = writable;
+        ReadWritePaths = cfg.writablePaths;
       };
     };
 

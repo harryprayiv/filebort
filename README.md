@@ -1,6 +1,8 @@
 # filebort
 
-filebort names, files and describes media, and keeps what it knows in PostgreSQL so that players can use it. It is one program and one NixOS module with two halves.
+![Bort](img/bort.webp)
+
+rename and organize your movies, music, & TV using AGPL3 software instead of paying $80 to some dude
 
 `filebort music` keeps a music library as a database: it names new music from its sound (AcoustID, MusicBrainz) and its tags, puts it into the library with its checksum in its name, reads every file, checks it against the recording its tags claim, and measures tempo, key and loudness. A player's page asks it over HTTP. It is the catalog of [nixtune](https://github.com/harryprayiv/nixtune), which now takes it from here.
 

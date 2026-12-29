@@ -9,6 +9,7 @@ import Filebort.Naming (Movie (..))
 import Filebort.Plan
 import Filebort.Release (Candidate (..))
 import Filebort.Resolve
+import Filebort.Stages (Config (..), acrossMounts, transfer)
 import Filebort.Tmdb (Api (..), Kept (..), Series (..), candidatesFrom, envelope, keptSearch)
 import Nixtune.Catalog.Crc (crcOfFile, crcOfFileWith)
 import System.Directory
@@ -183,3 +184,36 @@ spec = describe "planning a rename" $ do
     envelope "The \"Matrix\"" body `shouldBe` "{\"key\":\"The \\\"Matrix\\\"\",\"response\":" <> body <> "}"
     candidatesFrom (envelope "Zat\244ichi" body) `shouldBe` candidatesFrom body
     keptSearch (envelope "The Matrix" body) `shouldBe` KeptAnswer
+
+  it "knows the kernel's refusal to rename across two mounts by its message" $ do
+    acrossMounts "renameDirectory:renamePath:rename '/a/x' to '/b/x': unsupported operation (Invalid cross-device link)" `shouldBe` True
+    acrossMounts "renameDirectory:renamePath:rename '/a/x' to '/b/x': permission denied (Permission denied)" `shouldBe` False
+
+  -- /dev/shm and the temporary directory are two file systems on most
+  -- machines, so the rename is refused as on blade on 2026-12-28 and
+  -- the copy is what moves the folder. Where they are one, the rename
+  -- does it. Either way the folder has to arrive whole and leave.
+  it "moves a folder into a library the rename may not reach, by copying" $ do
+    tmp <- getTemporaryDirectory
+    let from = tmp <> "/filebort-transfer-test/Some Movie (1999)"
+        library = "/dev/shm/filebort-transfer-test"
+        to = library <> "/Some Movie (1999)"
+        copier = tmp <> "/filebort-transfer-test/copier"
+        clean = removePathForcibly (tmp <> "/filebort-transfer-test") >> removePathForcibly library
+    shm <- doesDirectoryExist "/dev/shm"
+    if not shm
+      then pendingWith "no /dev/shm here"
+      else bracket clean (const clean) $ \_ -> do
+        createDirectoryIfMissing True from
+        createDirectoryIfMissing True library
+        writeFile (from <> "/movie.mkv") "the film"
+        -- Stands in for rsync -a FROM/ TO/ with what every machine has.
+        writeFile copier "#!/bin/sh\nmkdir -p \"$3\" && cp -a \"$2\". \"$3\"\n"
+        p <- getPermissions copier
+        setPermissions copier (setOwnerExecutable True p)
+        said <- newIORef []
+        let cfg = Config "" "" library "" "" "" "" "" [] "ffprobe" copier (\l -> modifyIORef said (l :))
+        moved <- transfer cfg True from to library
+        moved `shouldBe` True
+        readFile (to <> "/movie.mkv") `shouldReturn` "the film"
+        doesDirectoryExist from `shouldReturn` False

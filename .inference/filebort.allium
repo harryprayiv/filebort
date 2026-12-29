@@ -145,7 +145,7 @@ rule ProposedDatabases {
 
 rule Step0_VerifyOnWinsmuth {
     -- where things stand on 2026-12-27
-    when: filebort builds on winsmuth (`nix build`, 396 tests since 2026-12-28 00:30; 242 when he first built it)
+    when: filebort builds on winsmuth (`nix build`, 398 tests since 2026-12-28 19:20, 396 before; 242 when he first built it)
     ensures: on a copy of uniDork's real database, `filebort status` gives the counts `unidork status` gives
     ensures: on the real intake, `filebort movies --dry-run --to=move` and `filebort tv --dry-run --to=move`
              print the DRY-RUN lines uniDork prints
@@ -160,6 +160,10 @@ rule Step1_VideoOnBlade {
     ensures: uniDork's dump restored into blade's database, `filebort repath` run, dry runs read right
     ensures: then dryRun = false and a schedule, and uniDork on winsmuth is stopped at that same change:
              the two never write the same folders
+    ensures: the schedule is every three hours on the hour and at 04:00 (owner, 2026-12-28 17:44)
+    ensures: a run is also started each time transmission finishes a download, two minutes after it
+             (owner, same hour; roles.seedbox.onDownloadDone in neoblade's seedbox.nix; NOT TRIED on blade)
+    ensures: a download that finishes while a run is going is taken by the next scheduled run
     -- Gate to the next step: scheduled runs on blade with no FAILED line for as long as he wants to watch.
 }
 
@@ -227,15 +231,36 @@ rule SwitchMusicOnBlade {
     requires: Step3, or the owner saying to switch blade before it
     ensures: services.nixtune-catalog is turned off and services.filebort.music turned on in one rebuild,
              with the same option values under the new path
+    requires: the machine is still running the old system when the rename is made
+              (`systemctl is-active nixtune-catalog.service` says active); otherwise NixOS has made an
+              empty filebort-music database, and that one is dropped first (recover-music.sql)
     ensures: between the old unit stopping and the new one starting, once, as the postgres account:
              ALTER DATABASE "nixtune-catalog" RENAME TO "filebort-music";
              ALTER ROLE "nixtune-catalog" RENAME TO "filebort-music";
-    ensures: the files on the NAS are owned by whatever account wrote them; the new account has to be
-             able to write the queue, the renamed folder and the library as the old one could
+    ensures: the new account has the uid and gid the old one had (983, 974 on blade), so that what the
+             old account made on the NAS is the new account's
     ensures: the Prometheus series keep their names (nixtune_catalog_*); the file they are read from
              moves to /run/filebort-music/catalog.prom
+    ensures: whatever reads the unit by name or the status file by path changes with it: on blade the
+             polybar music note and the dashboard panel on node_systemd_unit_state
     -- HANDOFF.md, "Switching blade's music to filebort", has this as
     -- commands. NOT TRIED.
+}
+
+rule VideoUnitWrites {
+    -- 2026-12-28, from the first real run under the unit on blade.
+    when: services.filebort.video is enabled
+    ensures: the unit may write only under services.filebort.video.writablePaths
+    ensures: by default that is ONE path, the deepest directory the six folders and backup.dir share,
+             so that a file can be renamed from queue to buffer to library on one share
+    ensures: when the folders share nothing but "/", each queue is with its buffer in one path, and
+             the libraries are paths of their own
+    ensures: a folder move the kernel refuses as crossing mounts is done by rsync to
+             LIBRARY/.unidork-partial and a rename from there, as across two file systems
+    ensures: a file rename that fails leaves no empty folder of its making in the buffer
+    -- Tried in the workspace: 398 tests, one of which has the rename
+    -- refused for real between two file systems; the option evaluated.
+    -- NOT TRIED under systemd.
 }
 
 rule Step4_OneFrontDoor {
@@ -989,7 +1014,84 @@ rule Service {
 --   side of Step3 written and held; Step4's renaming done; README and
 --   LICENSE in. Built from nothing on 9.4.7, no warnings, 396 tests;
 --   scratch run with uniDork's names unchanged; the new names tried.
---   Not yet built by the owner.
+--   13:57, the owner, of these files built by his Nix: "This new
+--   code tests fine."
+--   14:45, winsmuth, by the owner: rule ScratchRun on his real queue,
+--   dry then applied. PASSED. First real rename, move and fetch: both
+--   copies of Gods and Monsters renamed and promoted, en and es
+--   subtitles from subdl, NFO, poster, index, two versions stamped;
+--   no failure line; the real intake unchanged. The rest of the queue
+--   unmatched, as with uniDork.
+--   15:00: neoblade-config's catalog.nix, blade.nix and flake.nix for
+--   the music switch written from his current catalog.nix, held.
+--   16:36, blade, by the owner: Step1 as far as its first dry run.
+--   flake.nix and blade.nix in, blade booted with the video half;
+--   uniDork's dump restored; repath moved 79643 paths to /srv/video;
+--   status gives uniDork's counts; all three keys accepted from
+--   systemd credentials; backup root made on the NAS; the unit ran
+--   the whole dry run to its end in 20 minutes, memory peak 512M by
+--   systemd's count. Its rename, move and NFO lines not yet seen.
+--   uniDork not stopped; dryRun still on.
+--   16:43: that dry run's lines read: two renames, Mutiny's
+--   subtitles, 17 NFO stamps, 2 logos; three failure lines, all known
+--   (two details fetches, Mutiny's move refused). As expected.
+--   16:43: rule Parity's commands FAILED TO RUN: the program was
+--   linked in /tmp by one account and run by another, which the
+--   kernel refuses. Nothing compared. Commands corrected.
+--   16:46: rule Parity, by the owner on blade, live database, the
+--   catalog's account: status, suspects and shelved the same in both
+--   programs (diff empty; 21, 1109 and 1 lines each). PASSED for
+--   those three. copies, names, plan and the queue dry run NOT TRIED.
+--   16:50: rule Step3's four files sent again with commands; the
+--   check uses --override-input until filebort is published.
+--   17:23: rule Parity: copies and names the same too (2 and 408
+--   lines each). Every reading verb compared and identical. The
+--   queue dry run NOT TRIED.
+--   17:23: rule Step3: PASSED on winsmuth with the local checkout as
+--   the input: `nix flake check` in nixtune, all checks passed,
+--   x86_64-linux. Left: filebort published, nixtune's lock, nixtune
+--   published.
+--   17:44: on blade the catalog's account is uid 983, gid 974; the
+--   three music mounts are NFS sec=sys, mode 777. The owner decided:
+--   queue naming is compared after the switch with shelving's dry
+--   run still on; the video run is every three hours and at 04:00,
+--   and is to be started when transmission finishes a download.
+--   17:55: rule SwitchMusicOnBlade's files and commands sent, with
+--   the account pinned to 983/974 and the video half live on that
+--   schedule in the same blade.nix. Settings evaluated on the
+--   module; the rename file run on PostgreSQL 16. The boot NOT
+--   TRIED. The start from transmission NOT BUILT (blade's
+--   roles.seedbox module not seen).
+--   17:54: the switch paused at its first check. Three more neoblade
+--   files read the catalog by its old name: the polybar note (status
+--   file path, unit name), one dashboard panel (unit name), and
+--   roles.nix (description text only). They change with the switch.
+--   18:10: those three sent back, made from his current files, and
+--   seedbox.nix with the start from transmission: its done script
+--   writes /run/seedbox-done/stamp, a path unit sees it, a service
+--   waits 120 s (past the one minute idle-seeding limit) and starts
+--   filebort-video.service. Evaluated on and off against nixpkgs;
+--   the write seen by inotify. NOT TRIED on blade.
+--   18:06: his build FAILED at evaluation: neoblade's catalog.nix
+--   named the unit systemd.services.filebort.music. Nothing deployed.
+--   Fixed to filebort-music and evaluated here with filebort's module,
+--   his roles.nix and seedbox.nix: no failed assertion.
+--   18:22: blade came up on the new system before the rename, so
+--   NixOS made an empty filebort-music database and the rename was
+--   refused, changing nothing. The old database is whole.
+--   recover-music.sql sent: drops the empty one and its role (only
+--   if it is under a tenth of the old one's size), then renames.
+--   Tried both ways on PostgreSQL 16.
+--   18:30: recover-music.sql PASSED on blade: filebort-music is the
+--   4096 MB database the catalog built, owned by filebort-music; the
+--   8 MB empty one is gone. Units started. Their state, the trigger,
+--   the first real video run and the queue naming NOT YET SEEN.
+--   19:01: music on blade PASSED (units active, uid 983, the
+--   catalog's counts, analysis moving). The start from transmission
+--   PASSED. The first real video run FAILED to move anything and
+--   touched no file: rename refused, "Invalid cross-device link",
+--   because the unit listed each folder in ReadWritePaths and each
+--   is then a mount of its own. Mended in rule VideoUnitWrites.
 -- NOT TRIED: the music side with fpcalc, AcoustID,
 -- MusicBrainz or Essentia; the api over HTTP; the parity checks of
 -- rule Parity; the switch of rule SwitchMusicOnBlade.

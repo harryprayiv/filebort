@@ -40,12 +40,14 @@ module Filebort.Stages
   , moveShows
   , statOf
   , effectiveMtime
+  , transfer
+  , acrossMounts
   ) where
 
 import Control.Monad (forM, forM_, unless, void, when)
 import Data.ByteString qualified as BS
 import Data.IORef
-import Data.List (sortOn)
+import Data.List (isInfixOf, sortOn)
 import Data.Maybe (listToMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -297,7 +299,12 @@ renameOne dry cfg store intake source folder base p before after = do
       | otherwise -> do
           moved <- tryIO (createDirectoryIfMissing True folder >> before >> renameFile source target)
           case moved of
-            Left why -> pure (Failed why)
+            Left why -> do
+              -- The folder was made for this file. Left empty in the
+              -- buffer it would be offered to the move stage as a
+              -- movie. removeDirectory takes only an empty one.
+              _ <- tryIO (removeDirectory folder)
+              pure (Failed why)
             Right () -> do
               local <- harvest base
               _ <- tryIO (after local)
@@ -430,9 +437,21 @@ transfer cfg sameDev from to library
   | sameDev = do
       cSay cfg "  transfer: atomic rename (same filesystem)"
       moved <- tryIO (renameDirectory from to)
-      either (\why -> cSay cfg ("  abort: move failed: " <> why) >> pure False) (const (pure True)) moved
+      case moved of
+        Right () -> pure True
+        -- One file system, and the kernel still says two: the folders
+        -- are two mounts of it, as systemd makes of two writable paths
+        -- of a unit. The copy does what the rename may not.
+        Left why
+          | acrossMounts why -> do
+              cSay cfg "  transfer: the rename was refused as crossing mounts, so rsync to partial, then commit"
+              byCopy
+          | otherwise -> cSay cfg ("  abort: move failed: " <> why) >> pure False
   | otherwise = do
       cSay cfg "  transfer: rsync to partial, then commit (cross filesystem)"
+      byCopy
+  where
+    byCopy = do
       let partial = library <> "/.unidork-partial/" <> baseOf from
       _ <- tryIO (createDirectoryIfMissing True (library <> "/.unidork-partial"))
       copied <- rsync cfg from partial
@@ -446,6 +465,10 @@ transfer cfg sameDev from to library
               cleaned <- removeTree from
               either (\why -> cSay cfg ("  warn: source cleanup failed: " <> why)) pure cleaned
               pure True
+
+-- | Whether a failed rename's message is the kernel's EXDEV.
+acrossMounts :: String -> Bool
+acrossMounts why = "cross-device link" `isInfixOf` why
 
 -- | Whether the file at a buffer path is the one the database has
 -- there: a row for the path, and the size on disk the row's.

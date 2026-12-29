@@ -1,6 +1,6 @@
 # filebort handoff
 
-Written 2026-12-27, last changed 14:30 on 2026-12-28. The spec is `.inference/filebort.allium`; its DIRECTION section holds the same decisions and plan as this file, and the two must be changed together. The music half has a spec of its own, `.inference/filebort-music.allium`, which is nixtune's catalog spec carried over.
+Written 2026-12-27, last changed 17:25 on 2026-12-28. The spec is `.inference/filebort.allium`; its DIRECTION section holds the same decisions and plan as this file, and the two must be changed together. The music half has a spec of its own, `.inference/filebort-music.allium`, which is nixtune's catalog spec carried over.
 
 ## What filebort is
 
@@ -165,6 +165,24 @@ Done 2026-12-28 14:30 on that word, none of it needing a test of his first:
 - `README.md` and `LICENSE` (AGPL 3) are in the repository.
 
 Tried here on GHC 9.4.7: built from nothing, no warnings in the program or the tests, 396 tests; the scratch run with uniDork's names, originals unchanged; the index given its library by the new name with uniDork's roots file still exported: it scanned the new library and not the decoy; the module evaluated with the new names and with nixtune's catalog rehearsal settings. NOT TRIED: his build; nixtune's `nix flake check` with the held files.
+
+Said by Harry, 2026-12-28 13:57, of the 14:30 files built by his Nix: "This new code tests fine." The warning count and the test line of that build were not pasted.
+
+Tried on winsmuth by Harry, 2026-12-28 14:45: section E2, the real run on links, dry and then applied. PASSED, and it is the first time filebort has renamed, moved and fetched for real, against the real TMDB and subdl. The dry run read 13 movies (35 GB) and 52 episodes (5.8 GB) at 21 to 37 MB/s and its index line was `[index] 0 folder(s) on disk`. The apply renamed and moved both copies of Gods and Monsters (4 lines of RENAMED and promoted), fetched English and Spanish subtitles for each from subdl (Thai not found), wrote `movie.nfo` and a poster for each, indexed both, grouped them as two versions of one movie and stamped both NFOs. No line said failed, error, refused or abort. The real intake's file list was the same before and after: `diff` printed nothing. Left unmatched, as uniDork leaves them: The Accountant 2 (TMDB's title is "The Accountant²", 20 of the 40 needed), I sette samurai (30 of 40), three Memories episodes and two Harry Potter episodes sitting in the movies queue, a file with a Russian name, two tiny files named `KINGDOM  RG.mkv`, and the 52 TV files, which have no SxxEyy in their names. Each of these is for `movie-assign` or a rename by hand. Harry stopped before step 2 because the instruction "`diff` must print nothing" read as though the whole block should print nothing; the block's other lines are meant to print.
+
+Written 2026-12-28 15:00 from Harry's current `modules/system/catalog.nix`: the three neoblade-config files for the music switch, HELD until parity and step 4: `modules/system/catalog.nix` (every `services.nixtune-catalog` is `services.filebort.music`, the unit `filebort-music`, the status file under `/run/filebort-music`; nothing else changed), `hosts/blade.nix` (the catalog's settings under `services.filebort.music`, the keys restarting `filebort-music.service`), and `flake.nix` (nixtune's catalog module no longer imported, since it is filebort's own; nixtune's filebort input made to follow this flake's). Parsed only. Other files in neoblade-config that name `nixtune-catalog` (the bar's music note, dashboards) have not been seen.
+
+Tried on blade by Harry, 2026-12-28 15:15 to 16:36: step 1 of the plan (list item 2 below), movies and TV on blade. DONE as far as the first dry run. The neoblade `flake.nix` and `hosts/blade.nix` went in and blade was built and booted with `services.filebort.video`. uniDork's dump restored into the `filebort` database. `filebort repath /home/bismuth/NAS/video /srv/video` counted and then moved 79643 paths in seven columns. `sudo filebort status` on blade gives uniDork's counts: 19072 files, 7 and 52 staged, 337 in the buffer, 17696 in the library, 5895 TMDB movies, 7102 associations, 7094 library movies, 20 pending, 1438 editions, 2431 versions, 209 shows. `sudo filebort keys`: TMDB (239 characters), subdl (49) and fanart.tv (32) each accepted by its service, read from systemd credentials. `sudo filebort backup --init` made the backup root at `/srv/video/HT_Profile/~Backup-blade`, so the account can write the NAS. `filebort-video.service` started by hand ran the whole dry run and finished ("Deactivated successfully"): 20 minutes 13 seconds, 6 minutes 14 seconds of processor, memory peak 512M as systemd counts it, which includes file cache; the program's heap is held to 256 MB. Only the last 80 lines of its journal were pasted (TV artwork: 206 show folders, would fetch 0, skipped 342, 70 with no banner or poster on offer). The rename, move and NFO lines of that run have not been seen. uniDork on winsmuth has NOT been stopped and blade is still on `dryRun`.
+
+Read 2026-12-28 16:43, the lines of blade's first dry run: three lines of the failure kind, all as on winsmuth: `details fetch failed` for two old unmatched files (4495, 4535), and Mutiny's move refused because the library has that folder. It would rename the two copies of Gods and Monsters, fetch en, es and th subtitles for Mutiny, update the 17 `movie.nfo` files, and fetch 2 logos. Movie artwork: would fetch 2, skipped 20564, 665 with nothing on offer. This is what was expected.
+
+Music parity, first try, 16:43: FAILED TO RUN, the assistant's fault. The commands linked the program at `/tmp/filebort-real` as Harry and ran it as `nixtune-catalog`; the kernel does not let one account follow another's link in `/tmp` (`env: '/tmp/filebort-real': Permission denied`). filebort's three outputs were empty, so the `diff` lines printed nixtune-catalog's whole output and compared nothing. No harm: nothing was run against the database by filebort. nixtune-catalog's own status at that moment: 87905 files probed, 106570 tracks, 77183 verified, 1386 suspect. The commands now give the program's path itself, with `(readlink /tmp/filebort-real)`.
+
+Music parity, second try, 16:46 on 2026-12-28, by Harry on blade: PASSED for the three verbs run. Against the live `nixtune-catalog` database, as the catalog's account, `filebort music status`, `suspects` and `shelved` printed what `nixtune-catalog status`, `suspects` and `shelved` printed: all three `diff` lines printed nothing, and the line counts are 21 and 21, 1109 and 1109, 1 and 1. Not yet compared: `copies`, `names`, `plan`, and the naming of a queue with dry runs on. Commands for `copies` and `names` went to Harry at 16:50. `plan` prints measurements of the machine at that moment and is left out.
+
+Step 3 sent 16:50: the four nixtune files (current, made against nixtune `mixer` at bd67097, which is still the head of that branch on GitHub at 16:48) with the commands in the section "Step 3 on winsmuth" below.
+
+17:23 on 2026-12-28, by Harry. Parity on blade: `copies Blackened` and `names` are the same in both programs too (`diff` empty; 2 and 2 lines, 408 and 408). With status, suspects and shelved that is every reading verb compared, all identical. Not compared: the naming of a queue with dry runs on. Step 3 on winsmuth: PASSED. With the four files in and the two removals made, `nix flake check --override-input filebort git+file:///home/bismuth/git/filebort` in nixtune ended `all checks passed!` with 0 lines holding "error"; it built the player rehearsal, the catalog rehearsal on `services.filebort.music` and the multiroom VM test. aarch64-linux was not checked (the check's own notice). Still to do for step 3: filebort published, `nix flake lock` in nixtune, nixtune published.
 
 What is left before a release, in order, and whose move each is:
 
@@ -458,7 +476,7 @@ Nothing here is switched. It needs filebort built on blade, and blade running ni
 
 What each verb does to the live database: `suspects` and `copies` only read. `status`, `shelved` and `names` first make sure the tables exist, as `nixtune-catalog`'s own do, with statements that change nothing where the tables are already there. Against a database kept by an older catalog they would add the newer catalog's tables and columns. That is the reason for the requirement above.
 
-NOT TRIED. These assume a checkout of filebort on blade at `~/git/filebort`. The build's result is linked from `/tmp` so that the catalog's account can reach it. Both programs are run as the `nixtune-catalog` account, which is the only one the live database admits. `PGHOST` is given so that the database address needs no `?`.
+NOT TRIED. Once step 1 is in, blade has the program already and needs no checkout: `ln -sfn (grep -o -m 1 "/nix/store/[a-z0-9]*-filebort-0.1.0.0/bin/filebort" /run/current-system/sw/bin/filebort | head -n 1) /tmp/filebort-real` (fish) links the real program, which the `filebort` command on the PATH wraps, at `/tmp/filebort-real`; another account cannot follow that link, so write `(readlink /tmp/filebort-real)` in place of `/tmp/filebort-result/bin/filebort` below and leave out the first two lines. Otherwise these assume a checkout of filebort on blade at `~/git/filebort`. The build's result is linked from `/tmp` so that the catalog's account can reach it. Both programs are run as the `nixtune-catalog` account, which is the only one the live database admits. `PGHOST` is given so that the database address needs no `?`.
 
 blade:
 ```fish
@@ -493,6 +511,33 @@ In neoblade-config, in this order, all by Harry:
 8. When it reads right: stop uniDork on winsmuth, set `dryRun = false` and a `schedule` under `services.filebort.video` in `hosts/blade.nix`, rebuild.
 
 By hand on blade, `sudo filebort VERB` runs any movie or TV verb under the video account with its settings and keys: `sudo filebort status`, `sudo filebort pending`, `sudo filebort movie-assign FILE_ID TMDB_ID`. `sudo filebort music VERB` runs a music verb under the music account, and says that the music half is off for as long as it is.
+
+## Step 3 on winsmuth: nixtune takes filebort
+
+PASSED 17:23 on 2026-12-28 with the local checkout as the input. nixtune's flake names filebort as `github:harryprayiv/filebort`, which does not exist until Harry publishes it. The check below gives the flake his local checkout in its place with `--override-input`, which also keeps Nix from writing `flake.lock`. The four files are made against nixtune `mixer` at bd67097; the first two commands say whether his checkout is that and clean. If either says otherwise, stop: the files would overwrite work the assistant has not seen.
+
+winsmuth:
+```fish
+git -C /home/bismuth/git/nixtune log --oneline -1
+git -C /home/bismuth/git/nixtune status --short
+diff -u /home/bismuth/git/nixtune/flake.nix /home/bismuth/git/dl/flake.nix
+diff -u /home/bismuth/git/nixtune/README.md /home/bismuth/git/dl/README.md
+diff -u /home/bismuth/git/nixtune/nix/module/default.nix /home/bismuth/git/dl/default.nix
+mv /home/bismuth/git/dl/flake.nix /home/bismuth/git/nixtune/flake.nix
+mv /home/bismuth/git/dl/README.md /home/bismuth/git/nixtune/README.md
+mv /home/bismuth/git/dl/default.nix /home/bismuth/git/nixtune/nix/module/default.nix
+mv /home/bismuth/git/dl/nixtune-catalog.allium /home/bismuth/git/nixtune/.inference/nixtune-catalog.allium
+rm -r /home/bismuth/git/nixtune/packages/nixtune-catalog
+rm /home/bismuth/git/nixtune/nix/module/catalog.nix
+cd /home/bismuth/git/nixtune
+nix flake check --override-input filebort git+file:///home/bismuth/git/filebort 2>&1 | tee /tmp/nixtune-check.txt
+grep -c "error" /tmp/nixtune-check.txt
+tail -n 15 /tmp/nixtune-check.txt
+```
+
+The first line must say bd67097 and the second must print nothing. The three `diff` lines print the changes, to be read before the `mv` lines. The `grep` must print 0. To undo all of it: `git -C /home/bismuth/git/nixtune restore .` puts back every changed and removed file.
+
+After the check passes, in this order: filebort is published at `github:harryprayiv/filebort`; in nixtune `nix flake lock` writes the new input into `flake.lock`; nixtune is published; then the switch on blade.
 
 ## Switching blade's music to filebort (after parity and step 3)
 
