@@ -1169,6 +1169,12 @@ rule Service {
 --   21:21: the 29 GB folder is a DVD's .VOB files: not an extension
 --   taken for video, so neither is what the rule gives. Least size
 --   for video agreed at 50 MB and built. 403 tests.
+--   21:38: on blade: metrics prints the real counts (7096 library
+--   movies); the least size takes 3 clips out of the movies; the
+--   music half's measurements are there (keys, levels). Transmission:
+--   0 torrents in error; 7 old records name renameQue itself, which
+--   was never bound into the daemon; to be bound whole.
+--   A real sort NOT YET RUN. The dashboard NOT YET SEEN.
 -- NOT TRIED: the music side with fpcalc, AcoustID,
 -- MusicBrainz or Essentia; the api over HTTP; the parity checks of
 -- rule Parity; the switch of rule SwitchMusicOnBlade.
