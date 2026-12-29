@@ -21,6 +21,7 @@ import Filebort.Keys
 import Filebort.Library
 import Filebort.Plan
 import Filebort.Recheck (checkNames)
+import Filebort.Sort (Sorting (..), sortDownloads)
 import Filebort.Stages
 import Filebort.Database qualified as Store
 import Filebort.Subdl (fetchMissing, fixSubs)
@@ -57,6 +58,8 @@ usage =
     , "filebort VERB [args]            one stage, by uniDork's verb:"
     , "    db-init                   make every table uniDork has, if it is not there"
     , "    movie-probe               intake to files(stage=staging)"
+    , "    sort [--dry-run]          what has landed in FILEBORT_PATH_DOWNLOADS: movies and TV to their queues,"
+    , "                              music to FILEBORT_PATH_MUSIC_QUEUE; `all` does this first"
     , "    movie-resolve             staging files to TMDB associations"
     , "    movie-identify            the same, said and not written"
     , "    movie-rename [--dry-run]  staging to buffer, by FILEBORT_FORMAT_MOVIE"
@@ -88,6 +91,9 @@ usage =
     , "    FILEBORT_DB_HOST FILEBORT_DB_PORT FILEBORT_DB_USER FILEBORT_DB_NAME"
     , "    FILEBORT_PATH_INTAKE FILEBORT_PATH_BUFFER FILEBORT_PATH_LIBRARY"
     , "    FILEBORT_PATH_TV_INTAKE FILEBORT_PATH_TV_BUFFER FILEBORT_PATH_TV_LIBRARY"
+    , "    FILEBORT_PATH_DOWNLOADS FILEBORT_PATH_MUSIC_QUEUE FILEBORT_TUNE_SORT_SETTLE"
+    , "        where every download lands, the music half's queue, and the seconds a download must have been still (120);"
+    , "        with the first not set nothing is sorted"
     , "    FILEBORT_FORMAT_MOVIE FILEBORT_FORMAT_TV    (uniDork's own when not set)"
     , "    FILEBORT_TOKEN_TMDB                        a file holding TMDB's v4 read access token"
     , "    FILEBORT_TOKEN_SUB FILEBORT_TOKEN_FANART    files holding the subdl and fanart.tv keys (both optional)"
@@ -137,6 +143,20 @@ config =
     <*> envOr "FILEBORT_FFPROBE" "ffprobe"
     <*> envOr "FILEBORT_RSYNC" "rsync"
     <*> pure putStrLn
+
+-- | Where downloads land and how they are sorted, or nothing when
+-- FILEBORT_PATH_DOWNLOADS is not set: there is then no sorting.
+sorting :: IO (Maybe Sorting)
+sorting = do
+  landing <- lookupEnv "FILEBORT_PATH_DOWNLOADS"
+  case landing of
+    Nothing -> pure Nothing
+    Just l -> do
+      c <- config
+      queue <- lookupEnv "FILEBORT_PATH_MUSIC_QUEUE"
+      settle <- envOr "FILEBORT_TUNE_SORT_SETTLE" "120"
+      seconds <- if not (null settle) && all (`elem` [ '0' .. '9' ]) settle && length settle < 8 then pure (read settle :: Int) else failed "FILEBORT_TUNE_SORT_SETTLE is not a number of seconds"
+      pure (Just (Sorting (strip l) (cIntake c) (cTvIntake c) (strip <$> queue) seconds (cRsync c) putStrLn))
 
 -- | The database, with its tables checked for.
 withStore :: Bool -> (Store.Store -> IO a) -> IO a
@@ -266,6 +286,7 @@ roots c given = do
 verb :: String -> [String] -> IO ()
 verb name rest = case name of
   "db-init" -> withStore False Store.initSchema >> putStrLn "[db-init] every uniDork table is there"
+  "sort" -> sorting >>= maybe (failed "FILEBORT_PATH_DOWNLOADS is not set, so there is nothing to sort") (sortDownloads dry)
   "movie-probe" -> staged probeMovies
   "movie-resolve" -> staged (\c s -> tmdb >>= resolveMovies False c s)
   "movie-identify" -> staged (\c s -> tmdb >>= resolveMovies True c s)
@@ -358,6 +379,11 @@ pipeline kinds flags = do
           Just b' | auto == "1" -> backupRun True putStrLn b' >>= \ok -> unless ok (putStrLn "[filebort] WARNING: the backup before this run failed (backup root not mounted?). Going on. Run 'filebort backup --init' with the volume mounted.")
           _ -> pure ()
       let passed = [ "--dry-run" | "--apply" `notElem` flags ]
+      -- With a folder downloads land in, a whole run sorts it first, so
+      -- that what it sends to the two queues is taken by this same run.
+      when (kinds == [ "movies", "tv" ]) $ do
+        s <- sorting
+        forM_ s $ \how -> putStrLn "==> sort" >> sortDownloads ("--apply" `notElem` flags) how
       -- the artwork inventory covers movies and shows alike, so it is
       -- run once, after every kind (uniDork's orchestrator: a global stage)
       forM_ kinds $ \kind -> forM_ (snd (chosen kind)) $ \(ident, _, v) -> unless (ident == "artscan") $ do

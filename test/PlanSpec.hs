@@ -1,6 +1,7 @@
 module PlanSpec (spec) where
 
 import Control.Exception (bracket)
+import Control.Monad (unless)
 import Data.ByteString.Char8 qualified as B
 import Data.IORef
 import Data.List (isInfixOf, sort)
@@ -9,6 +10,7 @@ import Filebort.Naming (Movie (..))
 import Filebort.Plan
 import Filebort.Release (Candidate (..))
 import Filebort.Resolve
+import Filebort.Sort (Kind (..), Sorting (..), classify, sortDownloads)
 import Filebort.Stages (Config (..), acrossMounts, transfer)
 import Filebort.Tmdb (Api (..), Kept (..), Series (..), candidatesFrom, envelope, keptSearch)
 import Nixtune.Catalog.Crc (crcOfFile, crcOfFileWith)
@@ -217,3 +219,104 @@ spec = describe "planning a rename" $ do
         moved `shouldBe` True
         readFile (to <> "/movie.mkv") `shouldReturn` "the film"
         doesDirectoryExist from `shouldReturn` False
+
+  it "judges a download whole: by where most of its bytes are, and TV by an episode in a name" $ do
+    classify [ ("01 Track.flac", 30000000), ("02 Track.flac", 28000000), ("cover.jpg", 400000) ] `shouldBe` IsMusic
+    classify [ ("Some.Movie.1999.1080p.mkv", 4000000000), ("Some.Movie.1999.srt", 60000) ] `shouldBe` IsMovie
+    classify [ ("Show.S01E01.mkv", 700000000), ("Show.S01E02.mkv", 700000000) ] `shouldBe` IsTv
+    classify [ ("Season 2/Show - 03.mkv", 700000000) ] `shouldBe` IsTv
+    classify [ ("book.epub", 900000), ("notes.txt", 100) ] `shouldBe` IsNeither
+    classify [] `shouldBe` IsNeither
+
+  it "takes a concert film with its soundtrack for a movie, and an album with one video for music" $ do
+    classify [ ("Concert.2005.mkv", 6000000000), ("Soundtrack/01.flac", 40000000), ("Soundtrack/02.flac", 40000000) ] `shouldBe` IsMovie
+    classify [ ("01.flac", 300000000), ("02.flac", 300000000), ("Bonus/making of.mp4", 90000000) ] `shouldBe` IsMusic
+
+  -- The landing folder and the two video queues are under the temporary
+  -- directory, and the music queue under /dev/shm, so that music is
+  -- taken by copy where those are two file systems, as on blade.
+  it "sorts what has landed: a movie, a show and an album each to its queue, the rest left" $ do
+    tmp <- getTemporaryDirectory
+    let root = tmp <> "/filebort-sort-test"
+        landing = root <> "/Complete"
+        movies = root <> "/queue/Movies"
+        tv = root <> "/queue/Episodic"
+        music = "/dev/shm/filebort-sort-test"
+        copier = root <> "/copier"
+        clean = removePathForcibly root >> removePathForcibly music
+        file path text = createDirectoryIfMissing True (reverse (drop 1 (dropWhile (/= '/') (reverse path)))) >> writeFile path text
+    shm <- doesDirectoryExist "/dev/shm"
+    if not shm
+      then pendingWith "no /dev/shm here"
+      else bracket clean (const clean) $ \_ -> do
+        file (landing <> "/Some.Movie.1999.1080p/Some.Movie.1999.1080p.mkv") "a film, which is the bigger file here"
+        file (landing <> "/Some.Movie.1999.1080p/Some.Movie.1999.srt") "words"
+        file (landing <> "/Show.S01E01.mkv") "an episode"
+        file (landing <> "/An Album (1971)/01 One.flac") "sound one"
+        file (landing <> "/An Album (1971)/02 Two.flac") "sound two"
+        file (landing <> "/An Album (1971)/cover.jpg") "art"
+        file (landing <> "/A Book/book.epub") "pages"
+        file (landing <> "/Taken.Already.2001.mkv") "the new one"
+        file (movies <> "/Taken.Already.2001.mkv") "the old one"
+        createDirectoryIfMissing True tv
+        createDirectoryIfMissing True music
+        writeFile copier "#!/bin/sh\ncp -a \"$2\" \"$3\"\n"
+        p <- getPermissions copier
+        setPermissions copier (setOwnerExecutable True p)
+        said <- newIORef []
+        let how = Sorting landing movies tv (Just music) 0 copier (\l -> modifyIORef said (l :))
+        -- a dry run touches nothing
+        sortDownloads True how
+        doesFileExist (landing <> "/Show.S01E01.mkv") `shouldReturn` True
+        doesPathExist (tv <> "/Show.S01E01.mkv") `shouldReturn` False
+        -- a real one
+        sortDownloads False how
+        readFile (movies <> "/Some.Movie.1999.1080p/Some.Movie.1999.1080p.mkv") `shouldReturn` "a film, which is the bigger file here"
+        doesFileExist (movies <> "/Some.Movie.1999.1080p/Some.Movie.1999.srt") `shouldReturn` True
+        readFile (tv <> "/Show.S01E01.mkv") `shouldReturn` "an episode"
+        readFile (music <> "/An Album (1971)/02 Two.flac") `shouldReturn` "sound two"
+        doesFileExist (music <> "/An Album (1971)/cover.jpg") `shouldReturn` True
+        doesPathExist (music <> "/.filebort-partial") `shouldReturn` False
+        doesPathExist (landing <> "/Some.Movie.1999.1080p") `shouldReturn` False
+        doesPathExist (landing <> "/Show.S01E01.mkv") `shouldReturn` False
+        doesPathExist (landing <> "/An Album (1971)") `shouldReturn` False
+        -- neither music nor video: left
+        doesFileExist (landing <> "/A Book/book.epub") `shouldReturn` True
+        -- a name the queue already has: left, and the one there not written over
+        readFile (landing <> "/Taken.Already.2001.mkv") `shouldReturn` "the new one"
+        readFile (movies <> "/Taken.Already.2001.mkv") `shouldReturn` "the old one"
+        lines' <- readIORef said
+        any ("movies 1, tv 1, music 1, neither 1, waiting 0, left 1" `isInfixOf`) lines' `shouldBe` True
+
+  it "leaves a download that changed a moment ago, and one whose copy does not add up" $ do
+    tmp <- getTemporaryDirectory
+    let root = tmp <> "/filebort-sort-test2"
+        landing = root <> "/Complete"
+        music = "/dev/shm/filebort-sort-test2"
+        liar = root <> "/liar"
+        clean = removePathForcibly root >> removePathForcibly music
+    shm <- doesDirectoryExist "/dev/shm"
+    if not shm
+      then pendingWith "no /dev/shm here"
+      else bracket clean (const clean) $ \_ -> do
+        createDirectoryIfMissing True (landing <> "/An Album")
+        createDirectoryIfMissing True music
+        writeFile (landing <> "/An Album/01.flac") "sound one"
+        writeFile (landing <> "/An Album/02.flac") "sound two"
+        said <- newIORef []
+        let how settle program = Sorting landing (root <> "/m") (root <> "/t") (Just music) settle program (\l -> modifyIORef said (l :))
+        -- still for less than an hour: left
+        sortDownloads False (how 3600 liar)
+        doesFileExist (landing <> "/An Album/01.flac") `shouldReturn` True
+        -- a copier that drops a file: the download stays, nothing is left behind
+        writeFile liar "#!/bin/sh\nmkdir -p \"$3\" && cp \"$2\"01.flac \"$3\"\n"
+        p <- getPermissions liar
+        setPermissions liar (setOwnerExecutable True p)
+        sortDownloads False (how 0 liar)
+        sameFs <- doesPathExist (music <> "/An Album")
+        -- where the two folders are one file system the rename took it and no copy was made
+        unless sameFs $ do
+          doesFileExist (landing <> "/An Album/02.flac") `shouldReturn` True
+          doesPathExist (music <> "/.filebort-partial/An Album") `shouldReturn` False
+          lines' <- readIORef said
+          any ("does not add up" `isInfixOf`) lines' `shouldBe` True

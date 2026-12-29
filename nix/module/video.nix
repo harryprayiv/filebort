@@ -115,6 +115,15 @@ let
     FILEBORT_CURL = "${pkgs.curl}/bin/curl";
     FILEBORT_RSYNC = "${pkgs.rsync}/bin/rsync";
   }
+  // lib.optionalAttrs (cfg.downloads.landing != null) (
+    {
+      FILEBORT_PATH_DOWNLOADS = cfg.downloads.landing;
+      FILEBORT_TUNE_SORT_SETTLE = toString cfg.downloads.settleSeconds;
+    }
+    // lib.optionalAttrs (cfg.downloads.musicQueue != null) {
+      FILEBORT_PATH_MUSIC_QUEUE = cfg.downloads.musicQueue;
+    }
+  )
   // lib.optionalAttrs (cfg.backup.dir != null) {
     FILEBORT_BACKUP_DIR = cfg.backup.dir;
     FILEBORT_BACKUP_KEEP = toString cfg.backup.keep;
@@ -196,6 +205,16 @@ let
       cfg.tv.library
     ]
     ++ lib.optional (cfg.backup.dir != null) cfg.backup.dir
+  );
+
+  # Where downloads land and the music queue, when downloads are sorted.
+  # They are paths of their own, beside the one above and never joined
+  # with it: the deepest directory a download share, a video share and a
+  # music queue have in common is the one all the machine's shares are
+  # mounted under, and the unit is not to write there. What is sorted
+  # out of the landing folder is on another share anyway and is copied.
+  sortPaths = lib.optionals (cfg.downloads.landing != null) (
+    [ cfg.downloads.landing ] ++ lib.optional (cfg.downloads.musicQueue != null) cfg.downloads.musicQueue
   );
 
   # `sudo filebort status`, `pending`, `movies --dry-run` and the rest,
@@ -343,6 +362,57 @@ in
       };
     };
 
+    downloads = {
+      landing = mkOption {
+        type = types.nullOr types.str;
+        default = null;
+        example = "/srv/torrents/Complete";
+        description = ''
+          The one folder every download lands in, or null: nothing is
+          sorted, and each queue is filled by whatever fills it today.
+
+          With it, a run begins by sorting. Each thing directly inside
+          this folder is one download and is judged whole: music when
+          its audio files hold more bytes than its video files, video
+          otherwise; video is TV when a file in it has an episode in
+          its name or is in a season's folder, and a movie when none
+          has. A movie goes to movies.intake, TV to tv.intake, music to
+          downloads.musicQueue. Anything with neither sound nor video
+          in it stays and is said in the journal. Nothing already in a
+          queue under the same name is written over.
+
+          A download is renamed into its queue when both are on one
+          file system and copied by rsync when they are not, checked
+          file by file and byte count by byte count before what landed
+          is removed.
+        '';
+      };
+
+      musicQueue = mkOption {
+        type = types.nullOr types.str;
+        default = null;
+        example = "/srv/music-queue";
+        description = ''
+          Where music that has landed is taken: the folder the music
+          half puts new music away from (services.filebort.music
+          .shelving.queue), on this machine or wherever that half
+          runs. Null: music stays where it landed and is said. The
+          video half's account has to be able to write here, and the
+          music half's account to take away what it writes.
+        '';
+      };
+
+      settleSeconds = mkOption {
+        type = types.ints.unsigned;
+        default = 120;
+        description = ''
+          A download that changed less than this long ago is left for
+          the next run. A program that finishes a download moves it
+          into the landing folder a file at a time.
+        '';
+      };
+    };
+
     dryRun = mkOption {
       type = types.bool;
       default = true;
@@ -351,7 +421,7 @@ in
 
     writablePaths = mkOption {
       type = types.listOf types.str;
-      default = if ancestor == "/" then apart else [ ancestor ];
+      default = (if ancestor == "/" then apart else [ ancestor ]) ++ sortPaths;
       defaultText = lib.literalExpression "the deepest directory the six folders and backup.dir share; when they share none, each queue with its buffer, and the libraries";
       example = [ "/srv/video" ];
       description = ''
@@ -417,7 +487,7 @@ in
       ];
       wants = [ "network-online.target" ];
       requires = [ "postgresql.target" ];
-      unitConfig.RequiresMountsFor = folders;
+      unitConfig.RequiresMountsFor = folders ++ sortPaths;
       inherit environment;
       serviceConfig = {
         Type = "oneshot";

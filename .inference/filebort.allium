@@ -145,7 +145,7 @@ rule ProposedDatabases {
 
 rule Step0_VerifyOnWinsmuth {
     -- where things stand on 2026-12-27
-    when: filebort builds on winsmuth (`nix build`, 398 tests since 2026-12-28 19:20, 396 before; 242 when he first built it)
+    when: filebort builds on winsmuth (`nix build`, 402 tests since 2026-12-28 20:40, 398 and 396 before; 242 when he first built it)
     ensures: on a copy of uniDork's real database, `filebort status` gives the counts `unidork status` gives
     ensures: on the real intake, `filebort movies --dry-run --to=move` and `filebort tv --dry-run --to=move`
              print the DRY-RUN lines uniDork prints
@@ -248,18 +248,30 @@ rule SwitchMusicOnBlade {
 }
 
 rule OneDownloadFolder {
-    -- Decided by the owner 2026-12-28 20:06. NOT BUILT.
-    when: a download finishes
-    ensures: every download lands in one place, a folder `torrents` on the NAS with today's structure inside
-    ensures: filebort says of each finished download whether it is music, a movie or TV, and sends
-             video to the video share and music to the music library
-    ensures: the buffer (AMC) stays on the video share
-    -- Proposed by the assistant, not yet agreed: music goes to the
-    -- catalog's queue and is named by the catalog, never written into
-    -- the library directly; a file is taken from the queue to the
-    -- buffer by copy, check and removal when the two are on different
-    -- file systems. Open: whether `torrents` is a share of its own;
-    -- how a download holding both sound and video is judged.
+    -- Decided by the owner 2026-12-28 20:06; the rule for judging
+    -- agreed by him 20:15. The program's part BUILT 20:40.
+    when: services.filebort.video.downloads.landing is set (FILEBORT_PATH_DOWNLOADS)
+    ensures: every download lands in one place: a folder of the NAS share `torrents` (/volume2/torrents)
+    ensures: `filebort all` begins by sorting what has landed; `filebort sort [--dry-run]` does it alone
+    ensures: each thing directly inside the landing folder is one download and is judged whole:
+             music when its audio files hold more bytes than its video files; otherwise video,
+             which is TV when a video file in it has an episode in its name or is in a season's
+             folder, and a movie when none has
+    ensures: a movie goes to the movie queue, TV to the TV queue, music to the music half's queue
+             (never into the library); what is neither stays and is said
+    ensures: a download that changed less than settleSeconds (120) ago waits for the next run
+    ensures: a name already in the queue is not written over; the download stays where it landed
+    ensures: on one file system a download is renamed; otherwise it is copied by rsync into
+             .filebort-partial inside the destination, every file's path and size compared on both
+             sides, renamed into place, and only then removed from where it landed
+    ensures: the buffer (AMC) and both video queues stay on the video share
+    ensures: with no landing folder set, nothing of this happens
+    -- The video queues staying on the video share is the assistant's
+    -- choice: the one copy across shares is then made by the sorter
+    -- and the stages after it work on one share as before.
+    -- Tried in the workspace: 402 tests, the program's verb on a
+    -- fixture, the module's options. NOT TRIED on his machines.
+    -- NOT BUILT: neoblade-config's part.
 }
 
 rule VideoUnitWrites {
@@ -1109,6 +1121,11 @@ rule Service {
 --   is then a mount of its own. Mended in rule VideoUnitWrites.
 --   20:06: the mended tree built on winsmuth: 0 warnings, 398 tests.
 --   The second run on blade NOT SEEN (its output did not arrive).
+--   20:15: the second real run on blade PASSED: ReadWritePaths is
+--   /srv/video, no cross-device refusal, two folders promoted, the
+--   three known lines. Movies and TV are live on blade. The queue
+--   naming NOT COMPARED: the old side's file was lost with blade's
+--   home directory at the boot; both sides are taken from the journal.
 -- NOT TRIED: the music side with fpcalc, AcoustID,
 -- MusicBrainz or Essentia; the api over HTTP; the parity checks of
 -- rule Parity; the switch of rule SwitchMusicOnBlade.
