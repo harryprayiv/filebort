@@ -1,6 +1,6 @@
 # filebort handoff
 
-Written 2026-12-27, last changed 17:25 on 2026-12-28. The spec is `.inference/filebort.allium`; its DIRECTION section holds the same decisions and plan as this file, and the two must be changed together. The music half has a spec of its own, `.inference/filebort-music.allium`, which is nixtune's catalog spec carried over.
+Written 2026-12-27, last changed 20:10 on 2026-12-28. The spec is `.inference/filebort.allium`; its DIRECTION section holds the same decisions and plan as this file, and the two must be changed together. The music half has a spec of its own, `.inference/filebort-music.allium`, which is nixtune's catalog spec carried over.
 
 ## What filebort is
 
@@ -184,6 +184,38 @@ Step 3 sent 16:50: the four nixtune files (current, made against nixtune `mixer`
 
 17:23 on 2026-12-28, by Harry. Parity on blade: `copies Blackened` and `names` are the same in both programs too (`diff` empty; 2 and 2 lines, 408 and 408). With status, suspects and shelved that is every reading verb compared, all identical. Not compared: the naming of a queue with dry runs on. Step 3 on winsmuth: PASSED. With the four files in and the two removals made, `nix flake check --override-input filebort git+file:///home/bismuth/git/filebort` in nixtune ended `all checks passed!` with 0 lines holding "error"; it built the player rehearsal, the catalog rehearsal on `services.filebort.music` and the multiroom VM test. aarch64-linux was not checked (the check's own notice). Still to do for step 3: filebort published, `nix flake lock` in nixtune, nixtune published.
 
+17:44 on 2026-12-28, by Harry. On blade the catalog's account is uid 983, gid 974. `/srv/music`, `/srv/music-queue` and `/srv/music-renamed` are NFS 4.1 mounts with `sec=sys`, each mode 777, and the account can write the queue. Five neoblade files name `nixtune-catalog`: `modules/system/catalog.nix` and `hosts/blade.nix` (both in the switch set), `hosts/blade-dashboards.nix` (the assistant's copy of 2026-12-24 names it only in series names, which do not change, and in panel texts), and `modules/home/polybar/catalog.nix` and `modules/roles.nix`, which the assistant has NOT SEEN.
+
+His decisions, 17:44: the queue naming is compared right after the switch, before shelving's dry run is turned off. The video run is every three hours and at 04:00, and is also to be started each time transmission finishes a download.
+
+Sent 17:55: the switch set for neoblade-config (`flake.nix`, `hosts/blade.nix`, `modules/system/catalog.nix`) and `rename-music.sql`. `blade.nix` in this set also takes the video half live: `dryRun = false` and `schedule = "*-*-* 00,03,04,06,09,12,15,18,21:00:00"`. It pins the music account to uid 983 and gid 974, the numbers `nixtune-catalog` had, so that what the old account made on the NAS is still the new account's. Tried here: the settings evaluated on filebort's module (uid 983, gid 974, the timer's calendar, `all --apply`, no failed assertion); the calendar read by `systemd-analyze`; `rename-music.sql` run on PostgreSQL 16, where it renamed both and, run a second time, stopped at the first statement and changed nothing. NOT TRIED: the three neoblade files evaluated as a whole, the boot, the units on blade. NOT BUILT: the start from transmission. Transmission is blade's `roles.seedbox`, whose module the assistant has not seen.
+
+17:54 on 2026-12-28, by Harry: the switch's first command printed lines, and he stopped there as told. Nothing was moved or built. Three more neoblade files read the catalog by its old name and have to change with the switch: `modules/home/polybar/catalog.nix` (line 38, the status file `/run/nixtune-catalog/catalog.prom`; line 63, `is-active nixtune-catalog.service`; two comments), `hosts/blade-dashboards.nix` (line 1143, a panel on `node_systemd_unit_state{name="nixtune-catalog.service"}`; one comment) and `modules/roles.nix` (two lines of a description, no effect). None of them stops the build. Left as they are, the bar's music note would say the catalog is not running and that one panel would read 0. The assistant asked for the three files as they are now, to send back whole.
+
+17:59 on 2026-12-28: Harry sent his current `blade-dashboards.nix`, `roles.nix`, `polybar/catalog.nix`, `seedbox.nix`, `targets.nix`, `fleet-hosts.nix`, `base.nix`, `renamer.nix` and `player.nix`. Sent back 18:10, made from those: the dashboards file (the panel on the unit, and the texts, by the new names), `roles.nix` (the catalog role's description), the polybar note (status file and unit by the new names) and `seedbox.nix` with the start from transmission. The set is now seven neoblade files and `rename-music.sql`.
+
+The start from transmission, as built: `roles.seedbox.onDownloadDone.startUnits` (empty by default, and then nothing changes) and `.delaySeconds` (120). Transmission's service is sandboxed and cannot start a unit, so its done script writes `/run/seedbox-done/stamp`, a path unit outside the sandbox watches that file, and a service waits the delay and runs `systemctl start --no-block` on the units. The delay is longer than transmission's one minute idle-seeding limit, so the torrent has stopped before its files are renamed. `hosts/blade.nix` names `filebort-video.service`. A download that finishes while a run is going is taken by the next scheduled run. Tried here: `seedbox.nix` evaluated against nixpkgs with the option set and unset (settings, path unit, service, tmpfiles rules, no failed assertion; unset, none of it exists); the script's write seen by inotify as a close-after-write on an existing file; the dashboards file evaluated. NOT TRIED: any of it on blade. Not changed: a comment in `targets.nix` still says nixtune-catalog.
+
+Seen in `seedbox.nix`: transmission downloads straight into `renameQue/Movies` and runs as bismuth (uid 1000). Whether the `filebort` account can rename what uid 1000 made on the video share has only been tried by `backup --init`. The first real run's journal is where a refusal would show (`grep -i "permission denied"`).
+
+18:06 on 2026-12-28, by Harry: `./build boot blade` FAILED at evaluation, the assistant's fault: `modules/system/catalog.nix` set `systemd.services.filebort.music.unitConfig`, which is not an option. The unit is `filebort-music`. It is the same slip the rename made once before in filebort's own module, and the neoblade file had only been parsed, never evaluated. Nothing was deployed and nothing on blade changed; `rename-music.sql` was copied to blade's `/tmp`, which does nothing by itself. Fixed 18:15 and, this time, evaluated here: filebort's module with his `roles.nix`, the fixed `catalog.nix` and `seedbox.nix`, and blade's settings for both halves: no failed assertion; units `filebort-music`, `filebort-music-api`, `filebort-video`; the catalog waits for `/srv/music`; the three music mounts are there. Still NOT evaluated here: `flake.nix` and `hosts/blade.nix` as files, which need the whole repository.
+
+18:22 on 2026-12-28, by Harry on blade: the build passed and blade was already running the new system when the rename was tried. `systemctl stop nixtune-catalog.service` said the unit is not loaded, and `rename-music.sql` stopped at its first statement: `database "filebort-music" already exists`. It changed nothing (it is one transaction). The list shows both databases: `nixtune-catalog`, which holds everything the catalog knew, untouched, and a new `filebort-music`, made empty by NixOS when the new system came up, which `filebort-music.service` has been filling from nothing since. This is the case the procedure warned about; the procedure gave no check that blade was still on the old system before the rename, which is the assistant's omission. Shelving is in its dry run, so the new unit has written nothing to the library. Sent 18:30: `recover-music.sql`, which prints both sizes, refuses unless `filebort-music` is under a tenth of `nixtune-catalog`, then drops the empty database and its role and renames the old database and role into their place. Tried here on PostgreSQL 16 both ways: with the old one big it ended with one database `filebort-music`, its table still there and owned by the renamed role; with the new one big it refused and dropped nothing.
+
+18:30 on 2026-12-28, by Harry on blade: `recover-music.sql` PASSED. Before: `filebort-music` 8286 kB, `nixtune-catalog` 4096 MB. After: one database `filebort-music`, 4096 MB, owned by `filebort-music`, and no `nixtune-catalog` in the list. The two units were started on it. Blade's music is now kept by filebort on the database the catalog built. Not yet seen: the units' state, `sudo filebort music status` on it, the trigger, the first real video run, the queue naming.
+
+19:01 on 2026-12-28, by Harry on blade, after the switch. Music: PASSED. `filebort-music.service`, `filebort-music-api.service`, `filebort-video.timer` and `seedbox-download-done.path` are active; the account is uid 983, gid 974; `sudo filebort music status` gives the catalog's counts (87905 files probed, 106570 tracks, 77183 verified, 1386 suspect) with `sound analysed` at 42706, up from 42610 at 16:43, so the catalog is working on the real database. The start from transmission: PASSED. Writing the stamp put `seedbox-download-done.service` into `activating`, and the video run followed. The timer's next run was 21:00.
+
+The first real video run on blade: FAILED to move anything, and touched no file. No `permission denied`. Both copies of Gods and Monsters: `rename ... unsupported operation (Invalid cross-device link)` from the queue into the buffer, and the same for each buffer folder into the library. The cause is filebort's own unit, the assistant's fault: `nix/module/video.nix` listed the six folders in `ReadWritePaths`, systemd makes each such path a mount of its own inside the unit, and the kernel does not rename from one mount to another even on one share. No earlier test ran a real move under the unit: the real run on winsmuth was by hand, and blade's runs under the unit were dry. The two originals are still in the queue. The other lines are the known three (two details fetches, Mutiny's folder already in the library); the journal of that boot also holds the 16:15 dry run, which is why they appear twice.
+
+Mended 19:20, three changes. `nix/module/video.nix`: new option `services.filebort.video.writablePaths`, whose default is the deepest directory the folders share (`/srv/video` on blade), so that queue, buffer and library are inside one writable path; where they share nothing but `/`, each queue goes with its buffer and the libraries by themselves. `src/Filebort/Stages.hs`: a folder move that is refused as crossing mounts is now done by rsync to the partial folder and a commit, as for two file systems; and a file rename that fails removes the buffer folder it had just made, if empty, so the move stage is not offered an empty folder as a movie. `test/PlanSpec.hs`: two tests. Tried here on GHC 9.4.7: no warnings in program or tests, 398 tests, 0 failures; one of the new tests moves a folder from the temporary directory to `/dev/shm` with the rename refused for real and a stand-in for rsync; the option evaluated for blade's folders (`/srv/video`), for folders apart, and set by hand. NOT TRIED: under systemd, which is where it failed.
+
+Not changed, and worth knowing: the move stage offers any folder in the buffer for promotion, with or without a video in it, as uniDork's did.
+
+20:06 on 2026-12-28, by Harry on winsmuth: the mended tree built by Nix (GHC 9.12.4) with 0 warnings and `398 examples, 0 failures`. His message said the second video run on blade and the queue naming had been run, but their output did not arrive with it; NOT SEEN.
+
+Decided by Harry, 20:06: downloads are to land in ONE place, a new folder on the NAS called `torrents` with the same structure inside it as today's (`Complete/renameQue/...`, `incomplete`), and filebort is to send each finished download where it belongs: video to the video share, music to the music library. The `AMC` buffer stays on the video share. His reason: choosing a download folder by hand for each kind of content "has failed pretty badly". NOT BUILT. What it needs, as far as the assistant can see: (1) a sorting step that says of each finished download whether it is music, a movie or TV; (2) the rename stage able to take a file from the queue to the buffer across two file systems, which it cannot do today (it renames, and only the folder move from buffer to library has the rsync path); (3) music handed to the catalog's queue (`RenameQueue`), so that the catalog names it and checks it as it does everything else, and not written into the library directly; (4) the mounts and transmission's folders in neoblade-config. Open, asked of Harry: whether `torrents` is a shared folder of its own on the NAS, and how a download with both sound and video in it is to be judged.
+
 What is left before a release, in order, and whose move each is:
 
 1. Harry: `filebort keys`, and section E2, the real run on links. These are the last tests on winsmuth.
@@ -217,7 +249,7 @@ grep examples /tmp/filebort-build.txt
 ./result/bin/filebort
 ```
 
-`nix log` prints the log of the build that made `result`, whether it was built just now or earlier. The first `grep` must print 0. The second must print `396 examples, 0 failures`. If the first prints more than 0, `grep -B2 -A12 "warning:" /tmp/filebort-build.txt` shows each one; they contain file names and code, no key. Do not check with `nix build -L 2> file`: when nothing has changed Nix builds nothing and the file is empty, which proves nothing. The last command prints the verbs.
+`nix log` prints the log of the build that made `result`, whether it was built just now or earlier. The first `grep` must print 0. The second must print `398 examples, 0 failures`. If the first prints more than 0, `grep -B2 -A12 "warning:" /tmp/filebort-build.txt` shows each one; they contain file names and code, no key. Do not check with `nix build -L 2> file`: when nothing has changed Nix builds nothing and the file is empty, which proves nothing. The last command prints the verbs.
 
 ### B. A copy of uniDork's database
 
@@ -539,20 +571,90 @@ The first line must say bd67097 and the second must print nothing. The three `di
 
 After the check passes, in this order: filebort is published at `github:harryprayiv/filebort`; in nixtune `nix flake lock` writes the new input into `flake.lock`; nixtune is published; then the switch on blade.
 
-## Switching blade's music to filebort (after parity and step 3)
+## Switching blade's music to filebort, and movies and TV going live
 
-Not to be done yet (decision 11). Written down so that the order is not worked out under pressure. NOT TRIED.
+Sent 17:55 on 2026-12-28. NOT TRIED. Needs first: filebort on GitHub, and nixtune's `mixer` on GitHub with step 3 in it, because the new `flake.nix` has nixtune follow this flake's filebort.
 
-1. In `hosts/blade.nix` and `modules/system/catalog.nix`, every option under `services.nixtune-catalog` moves to the same name under `services.filebort.music`. The options are the same ones; only `package` is gone, because the program is `services.filebort.package`. Anything that names the unit (`restartUnits`, dashboards' file path) changes from `nixtune-catalog.service` to `filebort-music.service` and from `/run/nixtune-catalog/catalog.prom` to `/run/filebort-music/catalog.prom`. The series keep their names, `nixtune_catalog_*`.
-2. On blade, before the rebuild that turns the new half on: stop `nixtune-catalog.service` and `nixtune-catalog-api.service`, then, as the `postgres` account, run these two statements from a file with `psql -f`:
-   ```sql
-   ALTER DATABASE "nixtune-catalog" RENAME TO "filebort-music";
-   ALTER ROLE "nixtune-catalog" RENAME TO "filebort-music";
-   ```
-   The order matters. If the rebuild comes first, NixOS makes an empty `filebort-music` database and the rename is refused because the name is taken.
-3. Rebuild. `filebort-music.service` starts on the renamed database with everything the catalog knew.
-4. The new unit runs as the account `filebort-music`, which gets a user id of its own. Files the old account wrote on the NAS belong to the old id. Whether the new account can write the queue, the renamed folder and the library depends on the NFS rule: with the share mapping every user to one account, as the video rule is described in `blade.nix`, it makes no difference; without that, the folders have to be given to the new id.
-5. nixtune's page reads the catalog over HTTP at the address in `services.nixtune.catalog.url`. The api keeps its port, so that address does not change.
+What changes: `modules/system/catalog.nix` and `hosts/blade.nix` set `services.filebort.music` where they set `services.nixtune-catalog`, with the same values. The units are `filebort-music` and `filebort-music-api`, the status file is `/run/filebort-music/catalog.prom`, the series keep their names (`nixtune_catalog_*`), and the api keeps its port, so `services.nixtune.catalog.url` on the players does not change. The account `filebort-music` is pinned to uid 983 and gid 974. `flake.nix` no longer imports `inputs.nixtune.nixosModules.catalog`. The video half gets `dryRun = false` and its schedule; uniDork on winsmuth must not be run on those folders from then on.
+
+The database and its role are renamed by hand between the old units stopping and the reboot. If the reboot came first, NixOS would make an empty `filebort-music` database and the rename would be refused. That is what happened on 2026-12-28 at 18:22. The way out, with blade on the new system: stop `filebort-music.service` and `filebort-music-api.service`, `sudo -u postgres psql -f /tmp/recover-music.sql`, start the two units. Before running `rename-music.sql` anywhere, `systemctl is-active nixtune-catalog.service` must say `active`: that is the check the first procedure lacked.
+
+winsmuth:
+```fish
+grep -n "services.nixtune-catalog\|nixtune-catalog.service\|run/nixtune-catalog" /home/bismuth/neoblade-config/modules/home/polybar/catalog.nix /home/bismuth/neoblade-config/modules/roles.nix /home/bismuth/neoblade-config/hosts/blade-dashboards.nix
+diff -u /home/bismuth/neoblade-config/flake.nix /home/bismuth/git/dl/flake.nix
+diff -u /home/bismuth/neoblade-config/hosts/blade.nix /home/bismuth/git/dl/blade.nix
+diff -u /home/bismuth/neoblade-config/hosts/blade-dashboards.nix /home/bismuth/git/dl/blade-dashboards.nix
+diff -u /home/bismuth/neoblade-config/modules/system/catalog.nix /home/bismuth/git/dl/catalog.nix
+diff -u /home/bismuth/neoblade-config/modules/system/seedbox.nix /home/bismuth/git/dl/seedbox.nix
+diff -u /home/bismuth/neoblade-config/modules/roles.nix /home/bismuth/git/dl/roles.nix
+diff -u /home/bismuth/neoblade-config/modules/home/polybar/catalog.nix /home/bismuth/git/dl/polybar-catalog.nix
+mv /home/bismuth/git/dl/flake.nix /home/bismuth/neoblade-config/flake.nix
+mv /home/bismuth/git/dl/blade.nix /home/bismuth/neoblade-config/hosts/blade.nix
+mv /home/bismuth/git/dl/blade-dashboards.nix /home/bismuth/neoblade-config/hosts/blade-dashboards.nix
+mv /home/bismuth/git/dl/catalog.nix /home/bismuth/neoblade-config/modules/system/catalog.nix
+mv /home/bismuth/git/dl/seedbox.nix /home/bismuth/neoblade-config/modules/system/seedbox.nix
+mv /home/bismuth/git/dl/roles.nix /home/bismuth/neoblade-config/modules/roles.nix
+mv /home/bismuth/git/dl/polybar-catalog.nix /home/bismuth/neoblade-config/modules/home/polybar/catalog.nix
+cd /home/bismuth/neoblade-config
+nix flake update nixtune
+./build boot blade
+scp /home/bismuth/git/dl/rename-music.sql bismuth@192.168.8.107:/tmp/rename-music.sql
+```
+
+The first line, the `grep`, printed eight lines at 17:54 and is why the set grew; with the seven files in, the same `grep` prints nothing. `polybar-catalog.nix` is `modules/home/polybar/catalog.nix` under another name for the download folder, which cannot hold two files called `catalog.nix`. If `./build boot blade` fails, nothing on blade has changed.
+
+blade, the first line by itself:
+```fish
+sudo systemctl stop nixtune-catalog.service nixtune-catalog-api.service
+sudo journalctl -u nixtune-catalog.service -o cat --since 2026-12-27 > /home/bismuth/catalog-old-journal.txt
+grep "shelve:" /home/bismuth/catalog-old-journal.txt | sort -u > /home/bismuth/shelve-old.txt
+sudo -u postgres psql -f /tmp/rename-music.sql
+sudo -u postgres psql -l
+```
+
+The `psql -f` line must end with `COMMIT`. The list must have `filebort-music` and no `nixtune-catalog`. If it says `ERROR`, nothing was renamed: `sudo systemctl start nixtune-catalog.service nixtune-catalog-api.service` puts blade back as it was, and the reboot must wait. Otherwise:
+
+blade:
+```fish
+sudo reboot
+```
+
+After blade is back:
+
+blade:
+```fish
+systemctl is-active filebort-music.service filebort-music-api.service filebort-video.timer
+systemctl is-active nixtune-catalog.service
+id filebort-music
+sudo filebort music status
+systemctl list-timers filebort-video.timer
+```
+
+Three lines of `active`, then `inactive`, then uid 983 and gid 974, then the counts the catalog had (about 87905 files probed), then the next run of the video half.
+
+The start from transmission, without waiting for a download. The first line writes the stamp as transmission's script does:
+
+blade:
+```fish
+touch /run/seedbox-done/stamp
+systemctl is-active seedbox-download-done.path seedbox-download-done.service
+sudo journalctl -u filebort-video.service -b -o cat | grep -c -i "permission denied"
+```
+
+The second line says `active` and then `activating` during the two minutes of waiting. After them `filebort-video.service` runs, for real. The third line, once that run has ended, must print 0.
+
+The queue naming, once the catalog has made its first pass (some minutes):
+
+blade:
+```fish
+sudo journalctl -u filebort-music.service -b -o cat > /home/bismuth/catalog-new-journal.txt
+grep "shelve:" /home/bismuth/catalog-new-journal.txt | sort -u > /home/bismuth/shelve-new.txt
+diff /home/bismuth/shelve-old.txt /home/bismuth/shelve-new.txt
+wc -l /home/bismuth/shelve-old.txt /home/bismuth/shelve-new.txt
+```
+
+`diff` should print nothing. Shelving stays in its dry run (`shelving.dryRun = true` in `hosts/blade.nix`) until that has been read.
 
 ## Where things are
 
@@ -561,7 +663,7 @@ Not to be done yet (decision 11). Written down so that the order is not worked o
 - `app/FilebortMain.hs`: the verbs of both sides, the pipelines, the video settings.
 - `src/Filebort/`: movies and TV. `Stages` (probe, resolve, rename, sweep, move), `Library` (index, versions, nfo), `Subdl`, `Art`, `Upkeep` (pending, status, backup, repath), `Recheck` (check-names), `Keys` (keys), `Database` and `Tables` (uniDork's schema and statements), `Tmdb`, `Fetch` (curl, with keys kept off the command line), and the pure parts: `Release`, `Episode`, `Naming`, `Format`, `Resolve`, `Versions`, `Index`, `Nfo`, `Xml`, `VideoFacts`, `LocalSubs`, `Plan`.
 - `src/Nixtune/Catalog/`: music, 28 modules, a copy of nixtune's catalog under the names they have there. `Catalog` (the resident program and its stages), `Settings` (the flags), `Schema` (the tables), `Shelve`, `Name`, `Identify`, `Hear`, `Retag`, `Tidy` (putting new music away and naming it), `Verify`, `Ask`, `Print`, `Verdict` (checking a file's sound against its tags), `Analyse`, `Sound`, `Levels` (measuring), `Api` and `Report` (what a player and Prometheus read), `Machine`, `Pace` (how hard it works), and the tools: `Probe`, `Walk`, `Psql`, `Child`, `Json`, `Flac`, `Crc`, `Ascii`.
-- `test/`: 396 tests, 89 for movies and TV and 307 for music.
+- `test/`: 398 tests, 91 for movies and TV and 307 for music.
 - `nix/module/filebort.nix`: the one module. It imports `music.nix` (`services.filebort.music`) and `video.nix` (`services.filebort.video`), holds `services.filebort.package`, and puts the one `filebort` command on the PATH.
 - `.inference/filebort.allium`: the spec, the decisions, the plan, the test results. `.inference/filebort-music.allium`: the music half's spec.
 - Outside the repository: `flake.nix` and `hosts/blade.nix` for neoblade-config, both held until the tests are done, and `keys-to-blade.sh`.
