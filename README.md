@@ -12,7 +12,7 @@ Licence: AGPL, version 3 or later. See `LICENSE`.
 
 ## State
 
-Not released. As of 2026-12-28 the movie and TV half has been run against one real library of about 7,000 movies and 200 shows as dry runs only: it gives every existing file the name uniDork gave it, says of every unmatched file what uniDork says, and a whole dry run changes no file. It has not yet renamed or moved a real file. The music half is nixtune's catalog, which runs daily on that same library's music under nixtune's name; under filebort's name it has been run on a made library only. `HANDOFF.md` has what was tried, on what, and what was not.
+Not released. As of 2026-12-28 the movie and TV half has been run against one real library of about hundreds of movies and lots of TV shows as dry runs only: it gives every existing file the name uniDork gave it, says of every unmatched file what uniDork says, and a whole dry run changes no file. It has not yet renamed or moved a real file. The music half is nixtune's catalog, which runs daily on that same library's music under nixtune's name; under filebort's name it has been run on a made library only. `HANDOFF.md` has what was tried, on what, and what was not.
 
 ## Build
 
