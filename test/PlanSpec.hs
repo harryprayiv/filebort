@@ -221,16 +221,24 @@ spec = describe "planning a rename" $ do
         doesDirectoryExist from `shouldReturn` False
 
   it "judges a download whole: by where most of its bytes are, and TV by an episode in a name" $ do
-    classify [ ("01 Track.flac", 30000000), ("02 Track.flac", 28000000), ("cover.jpg", 400000) ] `shouldBe` IsMusic
-    classify [ ("Some.Movie.1999.1080p.mkv", 4000000000), ("Some.Movie.1999.srt", 60000) ] `shouldBe` IsMovie
-    classify [ ("Show.S01E01.mkv", 700000000), ("Show.S01E02.mkv", 700000000) ] `shouldBe` IsTv
-    classify [ ("Season 2/Show - 03.mkv", 700000000) ] `shouldBe` IsTv
-    classify [ ("book.epub", 900000), ("notes.txt", 100) ] `shouldBe` IsNeither
-    classify [] `shouldBe` IsNeither
+    classify 50000000 [ ("01 Track.flac", 30000000), ("02 Track.flac", 28000000), ("cover.jpg", 400000) ] `shouldBe` IsMusic
+    classify 50000000 [ ("Some.Movie.1999.1080p.mkv", 4000000000), ("Some.Movie.1999.srt", 60000) ] `shouldBe` IsMovie
+    classify 50000000 [ ("Show.S01E01.mkv", 700000000), ("Show.S01E02.mkv", 700000000) ] `shouldBe` IsTv
+    classify 50000000 [ ("Season 2/Show - 03.mkv", 700000000) ] `shouldBe` IsTv
+    classify 50000000 [ ("book.epub", 900000), ("notes.txt", 100) ] `shouldBe` IsNeither
+    classify 50000000 [] `shouldBe` IsNeither
+
+  it "does not take a sample or a leftover clip for a movie or an episode" $ do
+    classify 50000000 [ ("Some.Movie.1999.sample.mkv", 3000000), ("Some.Movie.1999.nfo", 900) ] `shouldBe` IsNeither
+    classify 50000000 [ ("Show.S01E01.mkv", 49999999) ] `shouldBe` IsNeither
+    classify 50000000 [ ("Show.S01E01.mkv", 50000000) ] `shouldBe` IsTv
+    -- a short piece of music is still music
+    classify 50000000 [ ("One Song.mp3", 4000000) ] `shouldBe` IsMusic
+    classify 0 [ ("Some.Movie.1999.sample.mkv", 3000000) ] `shouldBe` IsMovie
 
   it "takes a concert film with its soundtrack for a movie, and an album with one video for music" $ do
-    classify [ ("Concert.2005.mkv", 6000000000), ("Soundtrack/01.flac", 40000000), ("Soundtrack/02.flac", 40000000) ] `shouldBe` IsMovie
-    classify [ ("01.flac", 300000000), ("02.flac", 300000000), ("Bonus/making of.mp4", 90000000) ] `shouldBe` IsMusic
+    classify 50000000 [ ("Concert.2005.mkv", 6000000000), ("Soundtrack/01.flac", 40000000), ("Soundtrack/02.flac", 40000000) ] `shouldBe` IsMovie
+    classify 50000000 [ ("01.flac", 300000000), ("02.flac", 300000000), ("Bonus/making of.mp4", 90000000) ] `shouldBe` IsMusic
 
   -- The landing folder and the two video queues are under the temporary
   -- directory, and the music queue under /dev/shm, so that music is
@@ -264,7 +272,7 @@ spec = describe "planning a rename" $ do
         p <- getPermissions copier
         setPermissions copier (setOwnerExecutable True p)
         said <- newIORef []
-        let how = Sorting landing movies tv (Just music) 0 copier (\l -> modifyIORef said (l :))
+        let how = Sorting landing movies tv (Just music) 0 0 copier (\l -> modifyIORef said (l :))
         -- a dry run touches nothing
         sortDownloads True how
         doesFileExist (landing <> "/Show.S01E01.mkv") `shouldReturn` True
@@ -304,7 +312,7 @@ spec = describe "planning a rename" $ do
         writeFile (landing <> "/An Album/01.flac") "sound one"
         writeFile (landing <> "/An Album/02.flac") "sound two"
         said <- newIORef []
-        let how settle program = Sorting landing (root <> "/m") (root <> "/t") (Just music) settle program (\l -> modifyIORef said (l :))
+        let how settle program = Sorting landing (root <> "/m") (root <> "/t") (Just music) settle 0 program (\l -> modifyIORef said (l :))
         -- still for less than an hour: left
         sortDownloads False (how 3600 liar)
         doesFileExist (landing <> "/An Album/01.flac") `shouldReturn` True

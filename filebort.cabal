@@ -109,6 +109,7 @@ executable filebort
     , bytestring
     , filebort
     , text
+    , time
 
 test-suite filebort-tests
   import:           warnings

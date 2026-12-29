@@ -145,7 +145,7 @@ rule ProposedDatabases {
 
 rule Step0_VerifyOnWinsmuth {
     -- where things stand on 2026-12-27
-    when: filebort builds on winsmuth (`nix build`, 402 tests since 2026-12-28 20:40, 398 and 396 before; 242 when he first built it)
+    when: filebort builds on winsmuth (`nix build`, 403 tests since 2026-12-28 21:50, 402, 398 and 396 before; 242 when he first built it)
     ensures: on a copy of uniDork's real database, `filebort status` gives the counts `unidork status` gives
     ensures: on the real intake, `filebort movies --dry-run --to=move` and `filebort tv --dry-run --to=move`
              print the DRY-RUN lines uniDork prints
@@ -259,6 +259,8 @@ rule OneDownloadFolder {
              folder, and a movie when none has
     ensures: a movie goes to the movie queue, TV to the TV queue, music to the music half's queue
              (never into the library); what is neither stays and is said
+    ensures: a download whose video adds up to less than leastVideoMB (50; owner, 2026-12-28 21:21)
+             is neither a movie nor TV, and stays; music is not held to this
     ensures: a download that changed less than settleSeconds (120) ago waits for the next run
     ensures: a name already in the queue is not written over; the download stays where it landed
     ensures: on one file system a download is renamed; otherwise it is copied by rsync into
@@ -279,6 +281,24 @@ rule OneDownloadFolder {
     -- names outside ASCII: same bytes, nothing left behind.
     -- neoblade-config's part SENT 21:00 (targets.nix, seedbox.nix,
     -- blade.nix; sorting's dry run on). NOT TRIED on blade.
+}
+
+rule VideoCounts {
+    -- Asked for by the owner 2026-12-28 21:21: the dashboard had
+    -- nothing of the movie and TV library. BUILT 21:50.
+    when: services.filebort.video.status.enable (default on)
+    ensures: /run/filebort-video/video.prom holds, in Prometheus's text format, the counts `status`
+             prints (files by stage, movies, TV, caches) as filebort_video_* series
+    ensures: it is written when a run starts and when it ends; at the end with when the run ended,
+             how long it took and whether it was dry
+    ensures: the file is written whole (to a name beside it, then renamed) and the directory is kept
+             between runs
+    ensures: a file that cannot be written is said and stops nothing
+    -- neoblade-config: blade.nix gives the directory to the node
+    -- exporter; blade-dashboards.nix has one dashboard, Filebort,
+    -- movies and TV above the music catalog.
+    -- Tried in the workspace against PostgreSQL 16 and his panels.nix.
+    -- NOT TRIED on blade or in Grafana.
 }
 
 rule VideoUnitWrites {
@@ -1141,6 +1161,14 @@ rule Service {
 --   had locked was an older commit without downloads.*. Nothing
 --   deployed. The step now commits the named files and checks the
 --   lock's commit against the checkout's before building.
+--   21:14: rule OneDownloadFolder's sorter TRIED on blade, dry, on
+--   112 things he put in Complete: 18 movies, 3 TV, 26 music, 65
+--   neither; nothing moved. Open: no least size for video (a 3 MB
+--   clip is called a movie); one 29 GB folder marked FLAC is called
+--   neither, cause not yet seen.
+--   21:21: the 29 GB folder is a DVD's .VOB files: not an extension
+--   taken for video, so neither is what the rule gives. Least size
+--   for video agreed at 50 MB and built. 403 tests.
 -- NOT TRIED: the music side with fpcalc, AcoustID,
 -- MusicBrainz or Essentia; the api over HTTP; the parity checks of
 -- rule Parity; the switch of rule SwitchMusicOnBlade.

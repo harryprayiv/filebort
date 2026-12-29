@@ -34,6 +34,7 @@ import Nixtune.Catalog.Machine (describe, survey)
 import Nixtune.Catalog.Settings (Command (..))
 import Nixtune.Catalog.Settings qualified as Settings
 import Nixtune.Catalog.Verify qualified as Verify
+import Data.Time.Clock.POSIX (getPOSIXTime)
 import System.Environment (getArgs)
 import System.Environment qualified as Environment
 import System.Exit (exitFailure)
@@ -81,6 +82,8 @@ usage =
     , "    keys                      is each key there, and does its service accept it; no key is printed"
     , "    pending                   the movie files resolve could not place, with what TMDB offered"
     , "    status                    counts of files by stage, movies, shows, caches, and the backups"
+    , "    metrics [--write]         the same counts in Prometheus's text format; --write puts them in FILEBORT_STATUS_FILE,"
+    , "                              which every run of movies, tv or all also does when it ends"
     , "    backup [--init|--list|--auto]   dump the database into FILEBORT_BACKUP_DIR (pg_dump -Fc)"
     , "    sweep-missing             delete the retired rows"
     , ""
@@ -91,8 +94,9 @@ usage =
     , "    FILEBORT_DB_HOST FILEBORT_DB_PORT FILEBORT_DB_USER FILEBORT_DB_NAME"
     , "    FILEBORT_PATH_INTAKE FILEBORT_PATH_BUFFER FILEBORT_PATH_LIBRARY"
     , "    FILEBORT_PATH_TV_INTAKE FILEBORT_PATH_TV_BUFFER FILEBORT_PATH_TV_LIBRARY"
-    , "    FILEBORT_PATH_DOWNLOADS FILEBORT_PATH_MUSIC_QUEUE FILEBORT_TUNE_SORT_SETTLE"
-    , "        where every download lands, the music half's queue, and the seconds a download must have been still (120);"
+    , "    FILEBORT_PATH_DOWNLOADS FILEBORT_PATH_MUSIC_QUEUE FILEBORT_TUNE_SORT_SETTLE FILEBORT_TUNE_SORT_MIN_VIDEO_MB"
+    , "        where every download lands, the music half's queue, the seconds a download must have been still (120),"
+    , "        and the megabytes of video under which a download is not taken for a movie or TV (50);"
     , "        with the first not set nothing is sorted; FILEBORT_SORT_DRY_RUN=1 has `all --apply` only say what sorting would do"
     , "    FILEBORT_FORMAT_MOVIE FILEBORT_FORMAT_TV    (uniDork's own when not set)"
     , "    FILEBORT_TOKEN_TMDB                        a file holding TMDB's v4 read access token"
@@ -156,7 +160,9 @@ sorting = do
       queue <- lookupEnv "FILEBORT_PATH_MUSIC_QUEUE"
       settle <- envOr "FILEBORT_TUNE_SORT_SETTLE" "120"
       seconds <- if not (null settle) && all (`elem` [ '0' .. '9' ]) settle && length settle < 8 then pure (read settle :: Int) else failed "FILEBORT_TUNE_SORT_SETTLE is not a number of seconds"
-      pure (Just (Sorting (strip l) (cIntake c) (cTvIntake c) (strip <$> queue) seconds (cRsync c) putStrLn))
+      least <- envOr "FILEBORT_TUNE_SORT_MIN_VIDEO_MB" "50"
+      megabytes <- if not (null least) && all (`elem` [ '0' .. '9' ]) least && length least < 8 then pure (read least :: Integer) else failed "FILEBORT_TUNE_SORT_MIN_VIDEO_MB is not a number of megabytes"
+      pure (Just (Sorting (strip l) (cIntake c) (cTvIntake c) (strip <$> queue) seconds (megabytes * 1000000) (cRsync c) putStrLn))
 
 -- | The database, with its tables checked for.
 withStore :: Bool -> (Store.Store -> IO a) -> IO a
@@ -286,6 +292,12 @@ roots c given = do
 verb :: String -> [String] -> IO ()
 verb name rest = case name of
   "db-init" -> withStore False Store.initSchema >> putStrLn "[db-init] every uniDork table is there"
+  "metrics" -> do
+    file <- lookupEnv "FILEBORT_STATUS_FILE"
+    case (file, "--write" `elem` rest) of
+      (Just f, True) -> withStore True (\st -> writeMetrics putStrLn f st Nothing)
+      (Nothing, True) -> failed "FILEBORT_STATUS_FILE is not set, so there is nowhere to write to"
+      _ -> withStore True (\st -> metrics st Nothing) >>= putStr
   "sort" -> sorting >>= maybe (failed "FILEBORT_PATH_DOWNLOADS is not set, so there is nothing to sort") (sortDownloads dry)
   "movie-probe" -> staged probeMovies
   "movie-resolve" -> staged (\c s -> tmdb >>= resolveMovies False c s)
@@ -379,6 +391,7 @@ pipeline kinds flags = do
           Just b' | auto == "1" -> backupRun True putStrLn b' >>= \ok -> unless ok (putStrLn "[filebort] WARNING: the backup before this run failed (backup root not mounted?). Going on. Run 'filebort backup --init' with the volume mounted.")
           _ -> pure ()
       let passed = [ "--dry-run" | "--apply" `notElem` flags ]
+      began <- getPOSIXTime
       -- With a folder downloads land in, a whole run sorts it first, so
       -- that what it sends to the two queues is taken by this same run.
       when (kinds == [ "movies", "tv" ]) $ do
@@ -395,6 +408,12 @@ pipeline kinds flags = do
       when (any (any (\(i, _, _) -> i == "artscan") . snd . chosen) kinds) $ do
         putStrLn "==> artscan"
         verb "artwork-scan" passed
+      -- The counts, and when this run ended and how long it took, for
+      -- whoever watches from outside (FILEBORT_STATUS_FILE).
+      statusFile <- lookupEnv "FILEBORT_STATUS_FILE"
+      forM_ statusFile $ \f -> do
+        ended <- getPOSIXTime
+        withStore True (\st -> writeMetrics putStrLn f st (Just (floor ended, floor (ended - began), "--apply" `notElem` flags)))
 
 flagsOf :: [String] -> Either String [(String, String)]
 flagsOf [] = Right []

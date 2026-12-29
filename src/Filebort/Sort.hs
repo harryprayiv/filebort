@@ -14,7 +14,10 @@
 -- one place. It is music when its audio files hold more bytes than its
 -- video files, and video otherwise. Video is TV when any video file in
 -- it has an episode in its name or sits in a season's folder, and a
--- movie when none does. A concert film with a folder of its soundtrack
+-- movie when none does. Video that adds up to less than a least size
+-- (50 MB unless set otherwise) is a sample or what a renamer left
+-- behind, not a film or an episode: such a download is neither, and
+-- stays. A concert film with a folder of its soundtrack
 -- is therefore a movie, and an album with one video in it is music.
 --
 -- HOW IT IS TAKEN. By a rename when the two folders are on one file
@@ -64,27 +67,34 @@ data Sorting = Sorting
   -- ^ the music half's queue, or nothing: music is then left and said
   , sSettle :: !Int
   -- ^ seconds a download must have been still
+  , sLeastVideo :: !Integer
+  -- ^ bytes of video under which a download is not a movie or TV
   , sRsync :: !FilePath
   , sSay :: !(String -> IO ())
   }
 
 -- | What a download is, from its files: each one's path inside the
 -- download, with "/" between folders, and its size.
-classify :: [(FilePath, Integer)] -> Kind
-classify files
+classify :: Integer -> [(FilePath, Integer)] -> Kind
+classify least files
   | audio == 0 && video == 0 = IsNeither
   | audio > video = IsMusic
+  | video < least = IsNeither
   | any episodic videos = IsTv
   | otherwise = IsMovie
   where
     videos = [ f | f@(path, _) <- files, isVideo (T.pack path) ]
-    audio = sum [ size | (path, size) <- files, isAudio (B.pack path), not (isVideo (T.pack path)) ]
-    video = sum (map snd videos)
+    audio = audioBytes files
+    video = videoBytes files
     episodic (path, _) =
       let parts = T.splitOn "/" (T.pack path)
        in case reverse parts of
             [] -> False
             name : folders -> maybe False (const True) (parseEpisodeName name) || any (maybe False (const True) . seasonOfFolder) folders
+
+audioBytes, videoBytes :: [(FilePath, Integer)] -> Integer
+audioBytes files = sum [ size | (path, size) <- files, isAudio (B.pack path), not (isVideo (T.pack path)) ]
+videoBytes files = sum [ size | (path, size) <- files, isVideo (T.pack path) ]
 
 tryIO :: IO a -> IO (Either String a)
 tryIO act = either (\(e :: IOException) -> Left (show e)) Right <$> try act
@@ -212,7 +222,7 @@ sortDownloads dry s = do
               then say ("[sort] " <> name <> ": changed " <> show (now - changed) <> " s ago, left for the next run") >> pure (Just "waiting")
               else do
                 files <- filesOf path
-                let kind = classify files
+                let kind = classify (sLeastVideo s) files
                     bytes = sum (map snd files)
                     summary = show (length files) <> " file(s), " <> show (bytes `div` 1000000) <> " MB"
                     send label destDir
@@ -229,6 +239,8 @@ sortDownloads dry s = do
                   IsMusic -> case sMusic s of
                     Just queue -> send "music" queue
                     Nothing -> say ("[sort] " <> name <> ": music (" <> summary <> "), left: no music queue is set (FILEBORT_PATH_MUSIC_QUEUE)") >> pure (Just "left")
-                  IsNeither -> say ("[sort] " <> name <> ": neither music nor video (" <> summary <> "), left") >> pure (Just "other")
+                  IsNeither
+                    | videoBytes files > 0 -> say ("[sort] " <> name <> ": only " <> show (videoBytes files `div` 1000000) <> " MB of video, too little for a movie or an episode (" <> summary <> "), left") >> pure (Just "other")
+                    | otherwise -> say ("[sort] " <> name <> ": neither music nor video (" <> summary <> "), left") >> pure (Just "other")
       let count label = length [ () | Just l <- counts, l == label ]
       say ("[sort] movies " <> show (count "movie") <> ", tv " <> show (count "tv") <> ", music " <> show (count "music") <> ", neither " <> show (count "other") <> ", waiting " <> show (count "waiting") <> ", left " <> show (count "left"))

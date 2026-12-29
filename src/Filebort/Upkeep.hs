@@ -10,6 +10,8 @@
 module Filebort.Upkeep
   ( pending
   , status
+  , metrics
+  , writeMetrics
   , Backup (..)
   , backupInit
   , backupList
@@ -22,6 +24,7 @@ import Data.ByteString.Char8 qualified as B
 import Data.List (isPrefixOf, isSuffixOf, sortOn)
 import Data.Ord (Down (..))
 import Data.Time.Clock (diffUTCTime, getCurrentTime)
+import Data.Time.Clock.POSIX (utcTimeToPOSIXSeconds)
 import Data.Time.Format (defaultTimeLocale, formatTime)
 import Filebort.Plan (listed, tryIO)
 import Filebort.Database (Store, atomically, command, int, lead, query, s, txt)
@@ -58,6 +61,63 @@ status say store = forM_ sections $ \(title, counts) -> do
       , ("tv", [ ("shows:", "shows"), ("episodes:", "episodes"), ("ep associations:", "episode_associations") ])
       , ("cache", [ ("probe_cache:", "probe_cache"), ("tmdb searches:", "tmdb_search_cache"), ("tmdb tv searches:", "tmdb_tv_search_cache"), ("season cache:", "tmdb_season_cache"), ("artwork_log:", "artwork_log") ])
       ]
+
+-- | What `status` counts, in Prometheus's text format, for the node
+-- exporter's textfile collector: every count as a series, the time
+-- this was written, and when given, when the last run ended, how long
+-- it took in seconds and whether it was a dry run.
+metrics :: Store -> Maybe (Integer, Integer, Bool) -> IO String
+metrics store run = do
+  now <- floor . utcTimeToPOSIXSeconds <$> getCurrentTime
+  counted <- forM series $ \(name, label, sql) -> do
+    c <- column store ("SELECT COUNT(*)::text FROM " <> sql)
+    pure (name <> "{" <> label <> "} " <> concat c)
+  let ran = case run of
+        Nothing -> []
+        Just (ended, seconds, dry) ->
+          [ "filebort_video_last_run_timestamp_seconds " <> show ended
+          , "filebort_video_last_run_seconds " <> show seconds
+          , "filebort_video_last_run_dry " <> (if dry then "1" else "0")
+          ]
+  pure (unlines (counted <> ran <> [ "filebort_video_written_timestamp_seconds " <> show (now :: Integer) ]))
+  where
+    files stage = ("filebort_video_files", "stage=\"" <> stage <> "\"")
+    movies what = ("filebort_video_movies", "what=\"" <> what <> "\"")
+    tv what = ("filebort_video_tv", "what=\"" <> what <> "\"")
+    cache what = ("filebort_video_cache", "what=\"" <> what <> "\"")
+    series =
+      [ (n, l, sql)
+      | ((n, l), sql) <-
+          [ (files "staging_movie", "files WHERE stage = 'staging' AND media_kind = 'movie'")
+          , (files "staging_episode", "files WHERE stage = 'staging' AND media_kind = 'episode'")
+          , (files "buffer", "files WHERE stage = 'buffer'")
+          , (files "library", "files WHERE stage = 'library'")
+          , (files "missing", "files WHERE stage = 'missing'")
+          , (movies "tmdb", "movies")
+          , (movies "associations", "associations")
+          , (movies "library", "library_movies")
+          , (movies "pending_review", "(SELECT DISTINCT file_id FROM resolve_candidates) c")
+          , (movies "editions", "movie_editions")
+          , (movies "versions", "movie_versions")
+          , (tv "shows", "shows")
+          , (tv "episodes", "episodes")
+          , (tv "associations", "episode_associations")
+          , (cache "probe", "probe_cache")
+          , (cache "tmdb_searches", "tmdb_search_cache")
+          , (cache "tmdb_tv_searches", "tmdb_tv_search_cache")
+          , (cache "seasons", "tmdb_season_cache")
+          , (cache "artwork_log", "artwork_log")
+          ]
+      ]
+
+-- | The same, written to a file whole: to a name beside it first and
+-- renamed, so that a reader never sees half of it. A file that cannot
+-- be written is said and is no reason to stop.
+writeMetrics :: (String -> IO ()) -> FilePath -> Store -> Maybe (Integer, Integer, Bool) -> IO ()
+writeMetrics say file store run = do
+  text <- metrics store run
+  written <- tryIO (writeFile (file <> ".tmp") text >> renameFile (file <> ".tmp") file)
+  either (\why -> say ("[metrics] could not write " <> file <> ": " <> why)) pure written
 
 -- | Where dumps go and how they are made.
 data Backup = Backup

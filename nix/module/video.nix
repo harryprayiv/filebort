@@ -115,11 +115,15 @@ let
     FILEBORT_CURL = "${pkgs.curl}/bin/curl";
     FILEBORT_RSYNC = "${pkgs.rsync}/bin/rsync";
   }
+  // lib.optionalAttrs cfg.status.enable {
+    FILEBORT_STATUS_FILE = cfg.status.file;
+  }
   // lib.optionalAttrs (cfg.downloads.landing != null) (
     {
       FILEBORT_PATH_DOWNLOADS = cfg.downloads.landing;
       FILEBORT_TUNE_SORT_SETTLE = toString cfg.downloads.settleSeconds;
       FILEBORT_SORT_DRY_RUN = if cfg.downloads.dryRun then "1" else "0";
+      FILEBORT_TUNE_SORT_MIN_VIDEO_MB = toString cfg.downloads.leastVideoMB;
     }
     // lib.optionalAttrs (cfg.downloads.musicQueue != null) {
       FILEBORT_PATH_MUSIC_QUEUE = cfg.downloads.musicQueue;
@@ -363,6 +367,36 @@ in
       };
     };
 
+    status = {
+      enable = mkOption {
+        type = types.bool;
+        default = true;
+        description = ''
+          Keep a file of counts in Prometheus's text format: files at
+          each stage, movies, shows and episodes, what waits for a
+          person, when the last run ended and how long it took. Written
+          when a run starts and again when it ends. Add status.directory
+          to the node exporter's textfile directories
+          (--collector.textfile.directory) and the series
+          filebort_video_* are in Prometheus.
+        '';
+      };
+
+      directory = mkOption {
+        type = types.str;
+        default = "/run/filebort-video";
+        readOnly = true;
+        description = "Where the file of counts is. The unit's runtime directory, kept between runs.";
+      };
+
+      file = mkOption {
+        type = types.str;
+        default = "/run/filebort-video/video.prom";
+        readOnly = true;
+        description = "The file of counts.";
+      };
+    };
+
     downloads = {
       landing = mkOption {
         type = types.nullOr types.str;
@@ -411,6 +445,17 @@ in
           above says: which download is what, and where it would go.
           `sudo filebort sort` by hand sorts for real either way, and
           `sudo filebort sort --dry-run` never does.
+        '';
+      };
+
+      leastVideoMB = mkOption {
+        type = types.ints.unsigned;
+        default = 50;
+        description = ''
+          A download whose video files add up to less than this many
+          megabytes is not taken for a movie or TV: it is a sample, or
+          what a renamer left behind. It stays where it landed and is
+          said. Music is not held to this.
         '';
       };
 
@@ -503,7 +548,12 @@ in
       inherit environment;
       serviceConfig = {
         Type = "oneshot";
-        ExecStartPre = "${run} db-init";
+        ExecStartPre = [ "${run} db-init" ] ++ lib.optional cfg.status.enable "${run} metrics --write";
+        # /run/filebort-video, for the file of counts. Kept when a run
+        # ends, or the counts would be gone between runs.
+        RuntimeDirectory = "filebort-video";
+        RuntimeDirectoryMode = "0755";
+        RuntimeDirectoryPreserve = "yes";
         ExecStart = "${run} all ${if cfg.dryRun then "--dry-run" else "--apply"}";
         User = cfg.user;
         Group = cfg.group;
