@@ -266,12 +266,19 @@ rule OneDownloadFolder {
              sides, renamed into place, and only then removed from where it landed
     ensures: the buffer (AMC) and both video queues stay on the video share
     ensures: with no landing folder set, nothing of this happens
+    ensures: what is copied is readable and writable by every account, because the account that
+             sorts is not the one that works on the queue afterwards
+    ensures: with downloads.dryRun (default on) a run that works for real only says what sorting would do
+    ensures: every verb reads and prints file names as UTF-8 whatever the locale
     -- The video queues staying on the video share is the assistant's
     -- choice: the one copy across shares is then made by the sorter
     -- and the stages after it work on one share as before.
     -- Tried in the workspace: 402 tests, the program's verb on a
     -- fixture, the module's options. NOT TRIED on his machines.
-    -- NOT BUILT: neoblade-config's part.
+    -- 21:00: tried with rsync 3.2.8 across two file systems, no locale,
+    -- names outside ASCII: same bytes, nothing left behind.
+    -- neoblade-config's part SENT 21:00 (targets.nix, seedbox.nix,
+    -- blade.nix; sorting's dry run on). NOT TRIED on blade.
 }
 
 rule VideoUnitWrites {
@@ -1126,6 +1133,14 @@ rule Service {
 --   three known lines. Movies and TV are live on blade. The queue
 --   naming NOT COMPARED: the old side's file was lost with blade's
 --   home directory at the boot; both sides are taken from the journal.
+--   20:35: queue naming from the journal: 228 of filebort's 229
+--   shelve lines are nixtune-catalog's word for word, the other is
+--   "MusicBrainz is busy". No file named differently. Not whole:
+--   filebort had not finished a pass of the queue in its two hours.
+--   20:55: his neoblade build FAILED at evaluation: the filebort it
+--   had locked was an older commit without downloads.*. Nothing
+--   deployed. The step now commits the named files and checks the
+--   lock's commit against the checkout's before building.
 -- NOT TRIED: the music side with fpcalc, AcoustID,
 -- MusicBrainz or Essentia; the api over HTTP; the parity checks of
 -- rule Parity; the switch of rule SwitchMusicOnBlade.

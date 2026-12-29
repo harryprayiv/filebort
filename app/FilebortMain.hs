@@ -37,7 +37,7 @@ import Nixtune.Catalog.Verify qualified as Verify
 import System.Environment (getArgs)
 import System.Environment qualified as Environment
 import System.Exit (exitFailure)
-import System.IO (BufferMode (..), hPutStrLn, hSetBuffering, stderr, stdout)
+import System.IO (BufferMode (..), hPutStrLn, hSetBuffering, hSetEncoding, stderr, stdout)
 
 -- | The formats in uniDork's nix/config.nix.
 movieFormat, tvFormat :: Text
@@ -93,7 +93,7 @@ usage =
     , "    FILEBORT_PATH_TV_INTAKE FILEBORT_PATH_TV_BUFFER FILEBORT_PATH_TV_LIBRARY"
     , "    FILEBORT_PATH_DOWNLOADS FILEBORT_PATH_MUSIC_QUEUE FILEBORT_TUNE_SORT_SETTLE"
     , "        where every download lands, the music half's queue, and the seconds a download must have been still (120);"
-    , "        with the first not set nothing is sorted"
+    , "        with the first not set nothing is sorted; FILEBORT_SORT_DRY_RUN=1 has `all --apply` only say what sorting would do"
     , "    FILEBORT_FORMAT_MOVIE FILEBORT_FORMAT_TV    (uniDork's own when not set)"
     , "    FILEBORT_TOKEN_TMDB                        a file holding TMDB's v4 read access token"
     , "    FILEBORT_TOKEN_SUB FILEBORT_TOKEN_FANART    files holding the subdl and fanart.tv keys (both optional)"
@@ -383,7 +383,10 @@ pipeline kinds flags = do
       -- that what it sends to the two queues is taken by this same run.
       when (kinds == [ "movies", "tv" ]) $ do
         s <- sorting
-        forM_ s $ \how -> putStrLn "==> sort" >> sortDownloads ("--apply" `notElem` flags) how
+        -- FILEBORT_SORT_DRY_RUN=1 holds the sorting to saying what it
+        -- would do while the rest of the run works for real.
+        held <- envOr "FILEBORT_SORT_DRY_RUN" "0"
+        forM_ s $ \how -> putStrLn "==> sort" >> sortDownloads ("--apply" `notElem` flags || held == "1") how
       -- the artwork inventory covers movies and shows alike, so it is
       -- run once, after every kind (uniDork's orchestrator: a global stage)
       forM_ kinds $ \kind -> forM_ (snd (chosen kind)) $ \(ident, _, v) -> unless (ident == "artscan") $ do
@@ -450,6 +453,13 @@ music args = do
 
 main :: IO ()
 main = do
+  -- File names and what is printed are UTF-8 whatever the locale is,
+  -- for every verb. A unit started with no LANG otherwise cannot print
+  -- or pass on a name outside ASCII, and stops at the first one.
+  setFileSystemEncoding utf8
+  setLocaleEncoding utf8
+  hSetEncoding stdout utf8
+  hSetEncoding stderr utf8
   hSetBuffering stdout LineBuffering
   args <- getArgs
   case args of

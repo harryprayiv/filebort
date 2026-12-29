@@ -23,7 +23,9 @@
 -- inside the destination, its files counted and their sizes added up
 -- on both sides, renamed from there to its place, and only then removed
 -- from where it landed. A copy that fails or does not add up leaves the
--- download where it landed. The music half and the movie queue pass
+-- download where it landed. What is copied is made readable and
+-- writable by every account, because the account that sorts is not the
+-- one that works on the queue afterwards. The music half and the movie queue pass
 -- over names that begin with a dot, so a copy under way is not taken
 -- for a download.
 --
@@ -158,7 +160,12 @@ carry s from destDir = do
         Right () -> do
           -- A folder is copied as its contents into a folder of the
           -- same name; a file as itself.
-          copied <- capture 86400 (sRsync s) (if isDir then [ "-a", from <> "/", partial <> "/" ] else [ "-a", from, partial ]) ""
+          -- The copy is left open to every account. It is handed
+          -- from one account to another: the one that sorts is not
+          -- the one that names music and takes it out of its queue,
+          -- and a share goes by an account's number. A folder only its
+          -- maker may write in could never be emptied by the other.
+          copied <- capture 86400 (sRsync s) ([ "-a", "--chmod=ugo=rwX" ] <> (if isDir then [ from <> "/", partial <> "/" ] else [ from, partial ])) ""
           case copied of
             Left why -> giveUp partial ("the copy failed: " <> why)
             Right _ -> do

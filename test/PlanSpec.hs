@@ -260,7 +260,7 @@ spec = describe "planning a rename" $ do
         file (movies <> "/Taken.Already.2001.mkv") "the old one"
         createDirectoryIfMissing True tv
         createDirectoryIfMissing True music
-        writeFile copier "#!/bin/sh\ncp -a \"$2\" \"$3\"\n"
+        writeFile copier "#!/bin/sh\ncp -a \"$3\" \"$4\"\n"
         p <- getPermissions copier
         setPermissions copier (setOwnerExecutable True p)
         said <- newIORef []
@@ -309,7 +309,7 @@ spec = describe "planning a rename" $ do
         sortDownloads False (how 3600 liar)
         doesFileExist (landing <> "/An Album/01.flac") `shouldReturn` True
         -- a copier that drops a file: the download stays, nothing is left behind
-        writeFile liar "#!/bin/sh\nmkdir -p \"$3\" && cp \"$2\"01.flac \"$3\"\n"
+        writeFile liar "#!/bin/sh\nmkdir -p \"$4\" && cp \"$3\"01.flac \"$4\"\n"
         p <- getPermissions liar
         setPermissions liar (setOwnerExecutable True p)
         sortDownloads False (how 0 liar)

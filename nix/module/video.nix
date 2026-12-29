@@ -119,6 +119,7 @@ let
     {
       FILEBORT_PATH_DOWNLOADS = cfg.downloads.landing;
       FILEBORT_TUNE_SORT_SETTLE = toString cfg.downloads.settleSeconds;
+      FILEBORT_SORT_DRY_RUN = if cfg.downloads.dryRun then "1" else "0";
     }
     // lib.optionalAttrs (cfg.downloads.musicQueue != null) {
       FILEBORT_PATH_MUSIC_QUEUE = cfg.downloads.musicQueue;
@@ -399,6 +400,17 @@ in
           runs. Null: music stays where it landed and is said. The
           video half's account has to be able to write here, and the
           music half's account to take away what it writes.
+        '';
+      };
+
+      dryRun = mkOption {
+        type = types.bool;
+        default = true;
+        description = ''
+          Have a run only say what sorting would do, whatever dryRun
+          above says: which download is what, and where it would go.
+          `sudo filebort sort` by hand sorts for real either way, and
+          `sudo filebort sort --dry-run` never does.
         '';
       };
 
