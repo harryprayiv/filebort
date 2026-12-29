@@ -6,7 +6,8 @@
 --
 --   a movie   the TMDB id in an NFO beside it; else a title and year,
 --             from the NFO or read out of the file's name, searched
---             for and scored. Candidates tied at the best score are
+--             for and scored (in that year, and if TMDB has nothing
+--             there, in any year). Candidates tied at the best score are
 --             settled by the one whose running time is within fifteen
 --             minutes of the file's, and failing that by popularity.
 --   a show    the id in a tvshow.nfo; a {tmdb-N} tag in a folder name;
@@ -56,7 +57,16 @@ resolveMovie api fileName seconds hint = case hTmdb hint of
   Nothing -> case wanted of
     Nothing -> pure MovieNoHint
     Just p -> do
-      found <- searchMovies api (rTitle p) (rYear p)
+      inYear <- searchMovies api (rTitle p) (rYear p)
+      -- TMDB's year is the year of a movie's first release anywhere,
+      -- which is often a year off the one in a file's name. A title
+      -- it has nothing for in that year is asked for again in any
+      -- year (a year of 0), and the year is weighed like any other:
+      -- the same title a year off scores 40 and is enough, the same
+      -- title further off scores 30 and is left to be picked by hand.
+      found <- case inYear of
+        Right [] -> searchMovies api (rTitle p) 0
+        other -> pure other
       case found of
         Left why -> pure (MovieError why)
         Right candidates -> do

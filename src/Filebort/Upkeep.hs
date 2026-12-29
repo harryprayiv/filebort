@@ -37,15 +37,17 @@ column store sql = map (T.unpack . txt . lead) . filter (not . null) <$> query s
 
 -- | uniDork: `unidork pending`. The movie files resolve could not
 -- place, and for the doubtful ones what TMDB offered and how each
--- scored. `filebort movie-assign FILE_ID TMDB_ID` settles one.
+-- scored. `filebort movie-assign FILE_ID TMDB_ID` settles one. A file
+-- that is no longer where it was (stage "missing") is left out: there
+-- is nothing of it to name.
 pending :: (String -> IO ()) -> Store -> IO ()
 pending say store = do
   say "=== no association, no candidates ==="
   say "    (no year parsed from the name, or tmdb returned nothing)"
-  mapM_ say =<< column store "SELECT '  ' || rpad(p.file_id::text, 7) || CASE WHEN p.folder IS NULL OR p.folder = p.stem THEN p.name ELSE p.folder || '/' || p.name END FROM (SELECT f.file_id, f.original_name AS name, substring(f.original_path from '([^/]+)/[^/]+$') AS folder, COALESCE(substring(f.original_name from '^(.*)\\.[^.]*$'), f.original_name) AS stem FROM files f LEFT JOIN associations a ON a.file_id = f.file_id LEFT JOIN resolve_candidates c ON c.file_id = f.file_id WHERE a.file_id IS NULL AND c.file_id IS NULL AND f.stage <> 'buffer' AND f.media_kind = 'movie') p ORDER BY p.file_id"
+  mapM_ say =<< column store "SELECT '  ' || rpad(p.file_id::text, 7) || CASE WHEN p.folder IS NULL OR p.folder = p.stem THEN p.name ELSE p.folder || '/' || p.name END FROM (SELECT f.file_id, f.original_name AS name, substring(f.original_path from '([^/]+)/[^/]+$') AS folder, COALESCE(substring(f.original_name from '^(.*)\\.[^.]*$'), f.original_name) AS stem FROM files f LEFT JOIN associations a ON a.file_id = f.file_id LEFT JOIN resolve_candidates c ON c.file_id = f.file_id WHERE a.file_id IS NULL AND c.file_id IS NULL AND f.stage NOT IN ('buffer', 'missing') AND f.media_kind = 'movie') p ORDER BY p.file_id"
   say ""
   say "=== ambiguous, candidates the resolver scored and rejected ==="
-  mapM_ (mapM_ say . lines) =<< column store "SELECT '  ' || rpad(p.file_id::text, 7) || CASE WHEN p.folder IS NULL OR p.folder = p.stem THEN p.name ELSE p.folder || '/' || p.name END || E'\\n' || string_agg('      ' || lpad(p.score::text, 3) || '  tmdb:' || rpad(p.tmdb_id::text, 8) || '  ' || p.title || ' (' || substr(p.release_date, 1, 4) || ')', E'\\n' ORDER BY p.score DESC, p.popularity DESC) FROM (SELECT f.file_id, f.original_name AS name, substring(f.original_path from '([^/]+)/[^/]+$') AS folder, COALESCE(substring(f.original_name from '^(.*)\\.[^.]*$'), f.original_name) AS stem, c.score, c.tmdb_id, c.title, c.release_date, c.popularity FROM resolve_candidates c JOIN files f USING (file_id)) p GROUP BY p.file_id, p.name, p.folder, p.stem ORDER BY p.file_id"
+  mapM_ (mapM_ say . lines) =<< column store "SELECT '  ' || rpad(p.file_id::text, 7) || CASE WHEN p.folder IS NULL OR p.folder = p.stem THEN p.name ELSE p.folder || '/' || p.name END || E'\\n' || string_agg('      ' || lpad(p.score::text, 3) || '  tmdb:' || rpad(p.tmdb_id::text, 8) || '  ' || p.title || ' (' || substr(p.release_date, 1, 4) || ')', E'\\n' ORDER BY p.score DESC, p.popularity DESC) FROM (SELECT f.file_id, f.original_name AS name, substring(f.original_path from '([^/]+)/[^/]+$') AS folder, COALESCE(substring(f.original_name from '^(.*)\\.[^.]*$'), f.original_name) AS stem, c.score, c.tmdb_id, c.title, c.release_date, c.popularity FROM resolve_candidates c JOIN files f USING (file_id) WHERE f.stage <> 'missing') p GROUP BY p.file_id, p.name, p.folder, p.stem ORDER BY p.file_id"
   say ""
   say "Pick one with:  filebort movie-assign FILE_ID TMDB_ID"
 

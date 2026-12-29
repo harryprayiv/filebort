@@ -13,6 +13,7 @@ module Filebort.Release
   , tokenize
   , cleanTitle
   , normalize
+  , unaccent
   , tokenAsYear
   , findEnclosedYearAny
   , findYearIndex
@@ -29,6 +30,7 @@ module Filebort.Release
   , pickBest
   ) where
 
+import Data.Map.Strict qualified as M
 import Data.Maybe (isJust, listToMaybe, mapMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -48,8 +50,12 @@ tokenize = filter (not . T.null) . T.split (`elem` ("._ " :: String))
 cleanTitle :: Text -> Text
 cleanTitle = T.strip . T.intercalate " " . tokenize
 
--- | A title as titles are compared: lower case, quotes dropped, marks
--- turned to spaces, a leading "the", "an" or "a" dropped.
+-- | A title as titles are compared: lower case, accents taken off the
+-- Latin letters, quotes and asterisks dropped, marks turned to spaces,
+-- "+" read as "plus", a raised digit read as the digit standing apart,
+-- a leading "the", "an" or "a" dropped. So "Zat\244ichi" is "zatoichi",
+-- "M*A*S*H" is "mash", "The Great Buddha+" is "great buddha plus" and
+-- "The Accountant\178" is "accountant 2".
 normalize :: Text -> Text
 normalize t
   | Just rest <- T.stripPrefix "the " joined = rest
@@ -57,9 +63,32 @@ normalize t
   | Just rest <- T.stripPrefix "a " joined = rest
   | otherwise = joined
   where
-    dropped = T.filter (`notElem` ("'\"`\8216\8217\8220\8221" :: String)) (T.toLower t)
-    spaced = T.map (\c -> if c `elem` (".,:\42889\720;!?()[]{}-\8211\8212_&/" :: String) then ' ' else c) dropped
+    dropped = T.filter (`notElem` ("'\"`*\8216\8217\8220\8221" :: String)) (T.toLower (unaccent t))
+    spaced = T.concatMap mark dropped
+    mark c
+      | c `elem` (".,:\42889\720;!?()[]{}-\8211\8212_&/" :: String) = " "
+      | c == '+' = " plus "
+      | Just d <- lookup c raised = T.pack [ ' ', d ]
+      | otherwise = T.singleton c
+    raised = zip "\8304\185\178\179\8308\8309\8310\8311\8312\8313" "0123456789"
     joined = T.intercalate " " (filter (not . T.null) (T.splitOn " " spaced))
+
+-- | The Latin letters with their accents off: every letter from U+00C0
+-- to U+024F that is a plain letter with marks on it, and the joined
+-- and barred ones (ae, oe, ss, o, l, d, th) written out. Other writing
+-- is left as it is.
+unaccent :: Text -> Text
+unaccent = T.concatMap one
+  where
+    one c
+      | c < '\192' = T.singleton c
+      | Just bare <- M.lookup c single = T.singleton bare
+      | Just written <- lookup c several = written
+      | otherwise = T.singleton c
+    single = M.fromList (zip accented plain)
+    accented = "\192\&\193\&\194\&\195\&\196\&\197\&\199\&\200\&\201\&\202\&\203\&\204\&\205\&\206\&\207\&\209\&\210\&\211\&\212\&\213\&\214\&\217\&\218\&\219\&\220\&\221\&\224\&\225\&\226\&\227\&\228\&\229\&\231\&\232\&\233\&\234\&\235\&\236\&\237\&\238\&\239\&\241\&\242\&\243\&\244\&\245\&\246\&\249\&\250\&\251\&\252\&\253\&\255\&\256\&\257\&\258\&\259\&\260\&\261\&\262\&\263\&\264\&\265\&\266\&\267\&\268\&\269\&\270\&\271\&\274\&\275\&\276\&\277\&\278\&\279\&\280\&\281\&\282\&\283\&\284\&\285\&\286\&\287\&\288\&\289\&\290\&\291\&\292\&\293\&\296\&\297\&\298\&\299\&\300\&\301\&\302\&\303\&\304\&\308\&\309\&\310\&\311\&\313\&\314\&\315\&\316\&\317\&\318\&\323\&\324\&\325\&\326\&\327\&\328\&\332\&\333\&\334\&\335\&\336\&\337\&\340\&\341\&\342\&\343\&\344\&\345\&\346\&\347\&\348\&\349\&\350\&\351\&\352\&\353\&\354\&\355\&\356\&\357\&\360\&\361\&\362\&\363\&\364\&\365\&\366\&\367\&\368\&\369\&\370\&\371\&\372\&\373\&\374\&\375\&\376\&\377\&\378\&\379\&\380\&\381\&\382\&\416\&\417\&\431\&\432\&\461\&\462\&\463\&\464\&\465\&\466\&\467\&\468\&\469\&\470\&\471\&\472\&\473\&\474\&\475\&\476\&\478\&\479\&\480\&\481\&\486\&\487\&\488\&\489\&\490\&\491\&\492\&\493\&\496\&\500\&\501\&\504\&\505\&\506\&\507\&\512\&\513\&\514\&\515\&\516\&\517\&\518\&\519\&\520\&\521\&\522\&\523\&\524\&\525\&\526\&\527\&\528\&\529\&\530\&\531\&\532\&\533\&\534\&\535\&\536\&\537\&\538\&\539\&\542\&\543\&\550\&\551\&\552\&\553\&\554\&\555\&\556\&\557\&\558\&\559\&\560\&\561\&\562\&\563\&"
+    plain = "AAAAAACEEEEIIIINOOOOOUUUUYaaaaaaceeeeiiiinooooouuuuyyAaAaAaCcCcCcCcDdEeEeEeEeEeGgGgGgGgHhIiIiIiIiIJjKkLlLlLlNnNnNnOoOoOoRrRrRrSsSsSsSsTtTtUuUuUuUuUuUuWwYyYZzZzZzOoUuAaIiOoUuUuUuUuUuAaAaGgKkOoOojGgNnAaAaAaEeEeIiIiOoOoRrRrUuUuSsTtHhAaEeOoOoOoOoYy"
+    several = [ ('\198', "AE"), ('\230', "ae"), ('\216', "O"), ('\248', "o"), ('\223', "ss"), ('\338', "OE"), ('\339', "oe"), ('\321', "L"), ('\322', "l"), ('\272', "D"), ('\273', "d"), ('\208', "D"), ('\240', "d"), ('\222', "Th"), ('\254', "th"), ('\305', "i") ]
 
 natOf :: Text -> Maybe Int
 natOf t = case R.decimal t of

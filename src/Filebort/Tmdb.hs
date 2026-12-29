@@ -85,8 +85,9 @@ encode = concatMap one . BS.unpack . encodeUtf8
 base :: String
 base = "https://api.themoviedb.org/3"
 
+-- | A year of 0 asks for the title in any year.
 searchMovieUrl :: Text -> Int -> String
-searchMovieUrl title year = base <> "/search/movie?query=" <> encode title <> "&year=" <> show year
+searchMovieUrl title year = base <> "/search/movie?query=" <> encode title <> (if year == 0 then "" else "&year=" <> show year)
 
 movieUrl :: Int -> String
 movieUrl ident = base <> "/movie/" <> show ident <> "?append_to_response=credits,release_dates,keywords"

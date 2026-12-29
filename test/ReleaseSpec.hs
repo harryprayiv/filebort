@@ -2,7 +2,11 @@
 -- carried over, with cases added where it had none.
 module ReleaseSpec (spec) where
 
+import Data.IORef (modifyIORef', newIORef, readIORef)
+import Filebort.Naming (Movie (..))
 import Filebort.Release
+import Filebort.Resolve (MovieHint (..), MovieOutcome (..), resolveMovie)
+import Filebort.Tmdb (Api (..))
 import Test.Hspec
 
 c :: Int -> Double -> Candidate
@@ -22,6 +26,55 @@ spec = describe "reading a release name and weighing TMDB's candidates" $ do
     normalize "Movie\8212Title" `shouldBe` "movie title"
     normalize "Don\8217t Look Up" `shouldBe` "dont look up"
     normalize "The Matrix" `shouldBe` "matrix"
+  it "takes the accents off Latin letters and leaves other writing alone" $ do
+    unaccent "Zat\244ichi" `shouldBe` "Zatoichi"
+    unaccent "Luc\237a \198on Stra\223e \321\243d\378" `shouldBe` "Lucia AEon Strasse Lodz"
+    unaccent "\1041\1086\1075\1080 \19971\20154\12398\20365" `shouldBe` "\1041\1086\1075\1080 \19971\20154\12398\20365"
+  it "compares titles with accents, asterisks, a plus and a raised digit read plainly" $ do
+    normalize "Zat\244ichi's Cane Sword" `shouldBe` normalize "Zatoichi's Cane Sword"
+    normalize "Sex and Lucia" `shouldBe` normalize "Sex and Luc\237a"
+    normalize "MASH" `shouldBe` normalize "M*A*S*H"
+    normalize "The Great Buddha Plus" `shouldBe` normalize "The Great Buddha+"
+    normalize "The Accountant 2" `shouldBe` normalize "The Accountant\178"
+  it "scores the names blade's pending list had at 30 or less as the same title" $ do
+    let offered title date = Candidate 1 title title date 1
+        named name = maybe (Parsed "" 0) id (parseReleaseName name)
+    scoreMovie (named "Zat\244ichi at Large (1972) [0.9G.576p.x264.8b.88min] ~581A07A8") Nothing (offered "Zatoichi at Large" "1972-01-15") `shouldBe` 50
+    scoreMovie (named "Sex and Lucia (2001) [2.7G.1080p.x264.8b.127min] ~960F9DEC") Nothing (offered "Sex and Luc\237a" "2001-08-24") `shouldBe` 50
+    scoreMovie (named "MASH (1970) [4.0G.1080p.x265.10b.115min] ~0128A1DB") Nothing (offered "M*A*S*H" "1970-01-25") `shouldBe` 50
+    scoreMovie (named "The Great Buddha Plus (2017) [4.3G.1080p.x265.10b.103min] ~B330C317") Nothing (offered "The Great Buddha+" "2017-10-13") `shouldBe` 50
+    scoreMovie (named "The.Accountant.2.2025.1080p.WEB-DL.DDP5.1.x265-NeoNoir") Nothing (offered "The Accountant\178" "2025-04-23") `shouldBe` 50
+    -- a title in another language than TMDB's two is still not the same title
+    scoreMovie (named "I sette samurai (1954) WEBRip 1080p HEVC EAC3 ITA JPN SUB ITA - Lullozzo") Nothing (Candidate 346 "Seven Samurai" "\19971\20154\12398\20365" "1954-04-26" 1) `shouldBe` 30
+  describe "a title TMDB has nothing for in the file's year" $ do
+    let api asked answers =
+          Api
+            { searchMovies = \t y -> modifyIORef' asked (<> [ (t, y) ]) >> pure (Right (maybe [] id (lookup y answers)))
+            , movieDetails = \i -> pure (Right (Movie i Nothing "The Big Gundown" (Just 1967) 110))
+            , searchShows = \_ -> pure (Right [])
+            , showDetails = \_ -> pure (Left "not asked")
+            , seasonOf = \_ _ -> pure (Left "not asked")
+            , findShowByImdb = \_ -> pure (Left "not asked")
+            }
+        gundown date = Candidate 26593 "The Big Gundown" "La resa dei conti" date 3
+        noHint = MovieHint Nothing Nothing Nothing
+    it "is asked for again in any year, and a year off is enough" $ do
+      asked <- newIORef []
+      out <- resolveMovie (api asked [ (0, [ gundown "1967-03-03" ]) ]) "The Big Gundown (1966) [x265].mkv" 5640 noHint
+      readIORef asked `shouldReturn` [ ("The Big Gundown", 1966), ("The Big Gundown", 0) ]
+      out `shouldBe` MovieResolved (Movie 26593 Nothing "The Big Gundown" (Just 1967) 110) 40 "title_year"
+    it "is left to be picked by hand when the only one is further off" $ do
+      asked <- newIORef []
+      out <- resolveMovie (api asked [ (0, [ gundown "1969-03-03" ]) ]) "The Big Gundown (1966) [x265].mkv" 5640 noHint
+      out `shouldBe` MovieAmbiguous [ (gundown "1969-03-03", 30) ]
+    it "is not asked for again when TMDB had something in that year" $ do
+      asked <- newIORef []
+      _ <- resolveMovie (api asked [ (1966, [ gundown "1966-11-29" ]) ]) "The Big Gundown (1966) [x265].mkv" 5640 noHint
+      readIORef asked `shouldReturn` [ ("The Big Gundown", 1966) ]
+    it "has no results when TMDB has nothing in any year" $ do
+      asked <- newIORef []
+      out <- resolveMovie (api asked []) "The Big Gundown (1966) [x265].mkv" 5640 noHint
+      out `shouldBe` MovieNoResults
   it "reads a bare year (uniDork: Tmdb.parseReleaseName.bareYear.test)" $
     parseReleaseName "Some.Movie.2004" `shouldBe` Just (Parsed "Some Movie" 2004)
   it "reads a year in brackets before anything else, round ones first" $ do

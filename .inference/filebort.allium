@@ -145,7 +145,7 @@ rule ProposedDatabases {
 
 rule Step0_VerifyOnWinsmuth {
     -- where things stand on 2026-12-27
-    when: filebort builds on winsmuth (`nix build`, 403 tests since 2026-12-28 21:50, 402, 398 and 396 before; 242 when he first built it)
+    when: filebort builds on winsmuth (`nix build`, 410 tests since 2026-12-28 23:20, 403 since 21:50, 402, 398 and 396 before; 242 when he first built it)
     ensures: on a copy of uniDork's real database, `filebort status` gives the counts `unidork status` gives
     ensures: on the real intake, `filebort movies --dry-run --to=move` and `filebort tv --dry-run --to=move`
              print the DRY-RUN lines uniDork prints
@@ -607,6 +607,10 @@ rule ResolveMovie {
                          the year being the first one followed by a quality word, else the last,
                          and never the first token
             candidates = TMDB /3/search/movie?query=TITLE&year=YEAR
+                         and, when that has nothing, /3/search/movie?query=TITLE (any year)
+            titles are compared lower case, with the accents off Latin letters (U+00C0 to U+024F),
+                quotes and asterisks dropped, marks as spaces, "+" as "plus", a raised digit as
+                the digit standing apart, and a leading "the", "an" or "a" dropped
             score = 30 for the title or original title outright (20 at 75% shared words, 10 at 50%)
                   + 20 for the year (10 for a year one off)
             if no candidate scores 40: unresolved, with the candidates said
@@ -614,6 +618,13 @@ rule ResolveMovie {
             if several tie: the only one whose TMDB running time is within 15 minutes of the file's,
                             else the one over three times as popular as the next, else unresolved
     -- A file with no year in its name and no NFO is unresolved.
+    -- DIFFERS (2026-12-28 23:20, on purpose): uniDork compared titles
+    -- with their accents on and with "*", "+" and raised digits as
+    -- written, so "Zatoichi" was not "Zatôichi" and "MASH" was not
+    -- "M*A*S*H"; and it asked TMDB in the file's year only. Fifteen of
+    -- the 22 rejected files in blade's pending list were that.
+    -- NOT DONE: a title in a third language (TMDB's search answers
+    -- carry the English and the original title only).
 }
 
 rule SearchCache {
@@ -787,7 +798,7 @@ rule KeysNeverLeave {
 
 rule Upkeep {
     -- uniDork: nix/orchestrator.nix cmd_pending, cmd_status; nix/postgres.nix pg-backup
-    ensures: pending lists the movie files with no association, and for the doubtful ones what TMDB
+    ensures: pending lists the movie files with no association that are still where they were (stage not "missing", since 2026-12-28 23:20), and for the doubtful ones what TMDB
              offered with each score; movie-assign settles one by hand
     ensures: backup dumps the database (pg_dump -Fc --no-owner) into UNIDORK_BACKUP_DIR, checks the
              dump with pg_restore --list before it takes its name, and keeps the newest UNIDORK_BACKUP_KEEP
@@ -1175,6 +1186,23 @@ rule Service {
 --   0 torrents in error; 7 old records name renameQue itself, which
 --   was never bound into the daemon; to be bound whole.
 --   A real sort NOT YET RUN. The dashboard NOT YET SEEN.
+--   22:15: the first real sort on blade, seen part of the way: twelve
+--   movies in the queue, nothing refused, every original removed.
+--   Its line of counts not seen yet: still running, or stopped early.
+--   22:35: the first real sort PASSED on blade: 15 movies, 3 TV, 26
+--   music taken to their queues, 68 left as neither, nothing refused,
+--   every original removed. About 55 minutes. blade.nix sent with
+--   sorting's dry run off.
+--   22:59: Harry's pending list from blade: 20 movie files with no
+--   candidates, 22 scored and rejected, 15 of those by how a
+--   character is written. The midnight commands were run before
+--   midnight and say nothing yet. The Filebort dashboard seen in
+--   Grafana: music panels right, video panels empty (not explained),
+--   the old "Music catalog" dashboard still listed (disableDeletion).
+--   23:20: built, not yet run by Harry: titles compared with accents
+--   off and "*", "+", raised digits read plainly; a title with
+--   nothing in its year asked for in any year; `pending` leaves out
+--   missing files. 410 tests, 0 failures, no warnings (GHC 9.4.7).
 -- NOT TRIED: the music side with fpcalc, AcoustID,
 -- MusicBrainz or Essentia; the api over HTTP; the parity checks of
 -- rule Parity; the switch of rule SwitchMusicOnBlade.
