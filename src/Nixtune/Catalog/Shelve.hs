@@ -120,6 +120,7 @@
 -- kept, so the same files wait every pass.)
 module Nixtune.Catalog.Shelve
   ( Places (..)
+  , differing
   , Does (..)
   , Fate (..)
   , Placed (..)
@@ -142,7 +143,7 @@ import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as BL
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef)
 import Data.Char (isDigit)
-import Data.List (isPrefixOf, partition, sortOn)
+import Data.List (intercalate, isPrefixOf, partition, sortOn)
 import Data.Map.Strict qualified as M
 import Data.Maybe (fromMaybe)
 import Data.Set qualified as S
@@ -501,7 +502,7 @@ takeIn does p tally notes cameFrom = void (walk (encodeUtf8 (T.pack (pQueue p)))
                 Right now
                   | audioId now /= audioId fs -> give "the file with its tags written does not hold the same sound, so the download was left as it is"
                   | was /= is -> give "the file with its tags written does not decode to the same audio, so the download was left as it is"
-                  | taggedFrom now target /= tagged -> give "the tags did not read back as they were written, so the download was left as it is"
+                  | taggedFrom now target /= tagged -> give ("the tags did not read back as they were written (" <> differing (taggedFrom now target) tagged <> "), so the download was left as it is")
                   | otherwise -> do
                       placed <- tryIO (renameFile tmp target)
                       case placed of
@@ -512,6 +513,23 @@ takeIn does p tally notes cameFrom = void (walk (encodeUtf8 (T.pack (pQueue p)))
                             Left e -> dSay does ("shelve: " <> path <> " is in the renamed directory with its tags written and could not be removed from the queue: " <> e)
                             Right () -> pure ()
                           pure (Right ())
+
+-- | Which tags of two sets differ, the first being what was read back
+-- and the second what was written: "album artist read back as X,
+-- written as Y", for the journal.
+differing :: Tagged -> Tagged -> String
+differing back wrote =
+  intercalate "; " $
+    [ name <> " read back as " <> shown (T.unpack <$> get back) <> ", written as " <> shown (T.unpack <$> get wrote)
+    | (name, get) <- [ ("album artist", tAlbumArtist), ("artist", tArtist), ("album", tAlbum), ("title", tTitle), ("date", tDate), ("recording id", tRecording) ]
+    , get back /= get wrote
+    ]
+      <> [ name <> " read back as " <> shown (show <$> get back) <> ", written as " <> shown (show <$> get wrote)
+         | (name, get) <- [ ("track", tTrack), ("disc", tDisc), ("discs", tTotalDiscs) ]
+         , get back /= get wrote
+         ]
+  where
+    shown = maybe "nothing" (\v -> "\"" <> v <> "\"")
 
 -- | The first of "name.ext", "name (1).ext", "name (2).ext" that is
 -- not there.

@@ -21,10 +21,13 @@ module Nixtune.Catalog.Retag
   ( retag
   , retagArgs
   , formatOf
+  , staleNames
+  , namesIn
   ) where
 
 import Data.ByteString.Char8 qualified as B
-import Data.Char (toLower)
+import Data.Char (isAlphaNum, toLower)
+import Data.List (nub)
 import Nixtune.Catalog.Child (capture)
 
 -- | What ffmpeg calls the kind of file an extension is, for the kinds
@@ -57,10 +60,42 @@ retagArgs format from to tags =
 patience :: Int
 patience = 600
 
--- | Write `from` to `to` with these tags. The extension is `from`'s.
-retag :: FilePath -> FilePath -> FilePath -> [(String, String)] -> IO (Either String ())
-retag ffmpeg from to tags = case formatOf (reverse (takeWhile (/= '.') (reverse from))) of
+-- | The names a file's tags have that say the same thing as a tag
+-- about to be written, under another spelling: "ALBUM ARTIST" beside
+-- album_artist, "Track Number" beside track. ffmpeg puts a new value
+-- in place of the tag of exactly that name and leaves the others, and
+-- the catalog reads a tag by its name with case and punctuation taken
+-- out (Probe.normal), first one found. So a file that came with
+-- "ALBUM ARTIST" kept its old album artist there, the catalog read
+-- that one back, and the file was refused as not holding what was
+-- written (blade, 2026-12-29, 31 files of one album). These are the
+-- names to remove.
+--
+-- A name that differs from a written one only in case is the same
+-- tag to ffmpeg, which puts the new value in its place, and is not
+-- among them.
+staleNames :: [String] -> [(String, String)] -> [String]
+staleNames have tags = nub [ h | h <- have, any (stale h . fst) tags ]
+  where
+    stale h w = bare h == bare w && not (null (bare h)) && key h /= key w
+    bare = map toLower . filter isAlphaNum
+    key = map toLower
+
+-- | The names of the tags in what `ffprobe -of default=nw=1` prints
+-- for format_tags and stream_tags: lines of "TAG:name=value".
+namesIn :: B.ByteString -> [String]
+namesIn out = nub [ B.unpack (B.takeWhile (/= '=') rest) | l <- B.lines out, Just rest <- [ B.stripPrefix "TAG:" l ], B.elem '=' rest ]
+
+-- | Write `from` to `to` with these tags, and without the tags of
+-- `from` that say the same things under other spellings. The
+-- extension is `from`'s. If the names in `from` cannot be read, the
+-- tags are written all the same: Shelve reads the new file back and
+-- refuses it if it does not say what was written.
+retag :: FilePath -> FilePath -> FilePath -> FilePath -> [(String, String)] -> IO (Either String ())
+retag ffprobe ffmpeg from to tags = case formatOf (reverse (takeWhile (/= '.') (reverse from))) of
   Nothing -> pure (Left "tags are not written to this kind of file")
   Just format -> do
-    out <- capture patience ffmpeg (retagArgs format from to tags) ""
+    listed <- capture 60 ffprobe [ "-v", "error", "-threads", "1", "-show_entries", "format_tags:stream_tags", "-of", "default=nw=1", "-i", from ] ""
+    let gone = [ (name, "") | name <- staleNames (either (const []) namesIn listed) tags ]
+    out <- capture patience ffmpeg (retagArgs format from to (gone <> tags)) ""
     pure (either (Left . B.unpack . B.take 300 . B.pack) (const (Right ())) out)

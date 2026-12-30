@@ -145,7 +145,7 @@ rule ProposedDatabases {
 
 rule Step0_VerifyOnWinsmuth {
     -- where things stand on 2026-12-27
-    when: filebort builds on winsmuth (`nix build`, 410 tests since 2026-12-28 23:20, 403 since 21:50, 402, 398 and 396 before; 242 when he first built it)
+    when: filebort builds on winsmuth (`nix build`, 413 tests since 2026-12-29 23:20, 410 since 2026-12-28 23:20, 403 since 21:50, 402, 398 and 396 before; 242 when he first built it)
     ensures: on a copy of uniDork's real database, `filebort status` gives the counts `unidork status` gives
     ensures: on the real intake, `filebort movies --dry-run --to=move` and `filebort tv --dry-run --to=move`
              print the DRY-RUN lines uniDork prints
@@ -1203,6 +1203,56 @@ rule Service {
 --   off and "*", "+", raised digits read plainly; a title with
 --   nothing in its year asked for in any year; `pending` leaves out
 --   missing files. 410 tests, 0 failures, no warnings (GHC 9.4.7).
+-- 2026-12-29
+--   19:02: Harry: fleet updated; neoblade-config takes filebort and
+--   nixtune from GitHub (nixtune's main); the old dashboard is gone.
+--   19:17: `shelve:` lines on blade, filebort's against
+--   nixtune-catalog's: 67 of filebort's 616 are not among the old
+--   3648. Read with their ends cut off: counts (8), .ape files that
+--   could not be fingerprinted and wait (27), Picard-numbered files
+--   held in Renamed (26), a Jim Hall album left in the queue (6). No
+--   file named differently. The reason for the .ape files not read.
+--   19:30: blade.nix sent with music shelving's dry run off.
+--   19:57: real shelving RUNNING on blade, the first time anywhere:
+--   86 files taken in with tags written and checksums in their
+--   names, nothing held, nothing refused. The pass not finished: its
+--   counts, the copies into the library and any FAILED not seen yet.
+--   For Harry to judge: a 10-track Chico Hamilton download placed on
+--   a 2006 compilation as tracks 1-5 and 11-15; Jim Hall's Live
+--   Vol. 2-4 in three folders; two doubled titles ("My Funny
+--   Valentine, My Funny Valentine") taken as MusicBrainz gave them,
+--   not checked there. NOT EXPLAINED: fpcalc "Could not open the
+--   input file" on the .ape files of one folder.
+--   20:09: fpcalc by hand reads the .ape file (45 s, a fingerprint);
+--   the failures were tracks 06-32 of one folder and none of 01-05,
+--   taken as the folder having been moved during a pass. DECIDED by
+--   Harry: music is filed on the release MusicBrainz places its
+--   recordings on, compilations included. Doubled titles are left as
+--   MusicBrainz gives them. The real pass not ended: COPY 0, FAILED 0.
+--   22:26: the first real pass ended on blade: 350 taken in, 432
+--   copied into the library, 58 same sound, 161 left in the queue,
+--   84 held, 31 FAILED, 5 could not be fingerprinted. The failures
+--   not read yet, so this is not a pass.
+--   22:37: the failures read: one album (Zhu Xiao-Mei's Goldberg
+--   Variations), every file "the tags did not read back as they were
+--   written", the download left in the queue, nothing lost. Which
+--   tag differs NOT KNOWN; not reproduced here. The 5 fingerprint
+--   lines: one file too short, four that ffmpeg calls damaged.
+--   GAP: a damaged file is tried again on every pass for ever.
+--   22:44: the album's own tags are ordinary, so the difference is
+--   in what was written. SUSPECTED: an artist of two names joined
+--   with "; " and how blade's ffmpeg writes and reads a ";". A test
+--   given. `flac -t` confirms one of the four files is damaged.
+--   22:46: blade's ffmpeg 9.1 keeps "One; Two" as written. The
+--   semicolon was not the cause.
+--   23:10: FOUND: the file had ALBUM ARTIST and album_artist; ffmpeg
+--   replaced the second and left the first; Probe reads either as
+--   "albumartist", first one met; the old value read back. Shown
+--   here with ffmpeg 6.
+--   23:20: built, not yet run by Harry: Retag removes the tags that
+--   say what a written tag says under another spelling; Shelve's
+--   refusal names the tags that differ and both values. 413 tests,
+--   0 failures, no warnings (GHC 9.4.7).
 -- NOT TRIED: the music side with fpcalc, AcoustID,
 -- MusicBrainz or Essentia; the api over HTTP; the parity checks of
 -- rule Parity; the switch of rule SwitchMusicOnBlade.

@@ -1484,6 +1484,14 @@ rule NameFromSound {
              AcoustID does not know its sound; if its tags cannot name it, held with both reasons
     ensures: a file with candidates that no release has: held, with what AcoustID calls it
     ensures: a file that could not be fingerprinted or asked about is left for the next pass, and said
+    -- TAGS UNDER A SECOND SPELLING (Retag.staleNames, 2026-12-29): a
+    -- tag of the download that says what a written tag says under
+    -- another name ("ALBUM ARTIST" beside album_artist) is removed
+    -- when the tags are written. ffmpeg replaces only the tag of the
+    -- very name it is given, and Probe reads a tag by its name with
+    -- case and punctuation out, first one met, so the old value read
+    -- back and the file was refused (blade, 31 files of one album).
+    -- A refusal says which tags differ and both values.
     -- WHAT A REWRITTEN FILE LOSES (Retag.hs): a FLAC's seek table,
     -- padding and application blocks; an MP3's UFID, PRIV and GEOB
     -- frames. In an MP3 the recording id is the text frame "MusicBrainz

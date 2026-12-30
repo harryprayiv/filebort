@@ -901,7 +901,7 @@ shelveAll s pacer db drySaid hearing started = forM_ (places s) $ \p -> do
               , dAlready = M.fromList [ (untext path, untext there) | [ Just path, Just there ] <- settled ]
               , dBudget = 600
               , dIdentify = placeFolder <$> hearing
-              , dRetag = retag (ffmpegPath s)
+              , dRetag = retag (ffprobePath s) (ffmpegPath s)
               , dCheck = checkFile <$> hearing
               , dHeld = M.fromList [ (untext path, (maybe 0 fst (B.readInteger at), untext why)) | [ Just path, Just at, Just why ] <- before ]
               }
