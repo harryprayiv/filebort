@@ -112,6 +112,8 @@ let
     FILEBORT_PG_DUMP = "${postgres}/bin/pg_dump";
     FILEBORT_PG_RESTORE = "${postgres}/bin/pg_restore";
     FILEBORT_FFPROBE = "${pkgs.ffmpeg-headless}/bin/ffprobe";
+    # The desk takes a file's stills with it (GET /v1/still).
+    FILEBORT_FFMPEG = "${pkgs.ffmpeg-headless}/bin/ffmpeg";
     FILEBORT_CURL = "${pkgs.curl}/bin/curl";
     FILEBORT_RSYNC = "${pkgs.rsync}/bin/rsync";
   }

@@ -31,6 +31,9 @@ module Filebort.Stages
   , reconcileMovies
   , reconcileEpisodes
   , assignMovie
+  , assignEpisode
+  , assignShow
+  , waiting
   , resolveMovies
   , resolveEpisodes
   , renameMovies
@@ -161,6 +164,88 @@ assignMovie cfg store raw file tmdb = do
   case known of
     Left _ -> cSay cfg ("[assign] REFUSED: tmdb:" <> show tmdb <> " details fetch failed, nothing written")
     Right _ -> Store.assignManually store file tmdb >> cSay cfg ("[assign] file " <> show file <> " -> tmdb:" <> show tmdb <> " (manual, confidence 100)")
+
+-- | Why a match cannot be said by hand of this file, or nothing when
+-- it can: the file has to be one the renamer read as that kind, and
+-- one that is still waiting. Only the rename stage names a file, and
+-- it names files that are waiting; a match said of a file already put
+-- away would change the database and leave the file's name behind.
+waiting :: Store -> Text -> Int -> IO (Either String (Text, Text))
+waiting store kind file = do
+  known <- Store.fileKind store file
+  pure $ case known of
+    Nothing -> Left ("there is no file " <> show file)
+    Just (is, stage, name, path)
+      | is /= kind -> Left ("the renamer read file " <> show file <> " as " <> (if is == "episode" then "an episode" else "a movie") <> ", not as " <> (if kind == "episode" then "an episode" else "a movie"))
+      | stage /= "staging" -> Left ("file " <> show file <> " is already put away (" <> u stage <> "); its name would not follow")
+      | otherwise -> Right (name, path)
+
+-- | Say by hand which episodes of which show a file is: `filebort
+-- tv-assign`, and the desk's /v1/assign-episode. The show and the
+-- season have to be ones TMDB knows, and every episode has to be in
+-- that season. This is what an NFO beside the file was written by
+-- hand to do. tv-resolve only looks at files with no match, so a
+-- match made here is never replaced by it.
+assignEpisode :: Config -> Store -> Raw -> Int -> Int -> Int -> [Int] -> IO (Either String ())
+assignEpisode cfg store raw file ident season eps = do
+  let api = apiFrom (Store.cached store raw)
+      refuse why = cSay cfg ("[tv-assign] REFUSED: " <> why <> ", nothing written") >> pure (Left why)
+  can <- waiting store "episode" file
+  case can of
+    Left why -> refuse why
+    Right _
+      | null eps -> refuse "no episode was named"
+      | otherwise -> do
+          details <- showDetails api ident
+          case details of
+            Left why -> refuse ("TMDB has no show " <> show ident <> " (" <> why <> ")")
+            Right series -> do
+              kept <- seasonOf api ident season
+              -- An episode the kept season lacks may have been added
+              -- since it was kept: TMDB is asked once more.
+              got <- case kept of
+                Right known | any (`notElem` map fst known) eps -> Store.forgetSeason store ident season >> seasonOf api ident season
+                _ -> pure kept
+              case got of
+                Left why -> refuse ("TMDB has no season " <> show season <> " of " <> u (sName series) <> " (" <> why <> ")")
+                Right known -> case [ e | e <- eps, e `notElem` map fst known ] of
+                  [] -> do
+                    Store.recordEpisodeMatch store file ident season eps 100 "manual"
+                    cSay cfg ("[tv-assign] file " <> show file <> " -> tv:" <> show ident <> " " <> u (sName series) <> " S" <> show season <> " E" <> u (T.intercalate "," (map (T.pack . show) eps)) <> " (manual, confidence 100)")
+                    pure (Right ())
+                  missing -> refuse ("season " <> show season <> " of " <> u (sName series) <> " has no episode " <> u (T.intercalate "," (map (T.pack . show) missing)))
+
+-- | Say which show files are of, and have each file's season and
+-- episode read from its name and folders as tv-resolve reads them
+-- (the desk's /v1/assign-show). For a folder whose files are numbered
+-- and whose show the resolver could not find. For each file, what it
+-- was matched to, or why it was not.
+assignShow :: Config -> Store -> Raw -> Int -> [Int] -> IO [(Int, Either String String)]
+assignShow cfg store raw ident files = do
+  let api = apiFrom (Store.cached store raw)
+  forM files $ \file -> do
+    can <- waiting store "episode" file
+    said <- case can of
+      Left why -> pure (Left why)
+      Right (name, path) -> do
+        let resolve = resolveEpisode api name path (ShowHint Nothing Nothing (Just ident) Nothing)
+        first <- resolve
+        -- As in assignEpisode: a kept season may be older than the episode.
+        outcome <- case first of
+          EpisodeMissing found se _ -> Store.forgetSeason store found se >> resolve
+          _ -> pure first
+        case outcome of
+          EpisodeResolved found job _ _ -> do
+            Store.recordEpisodeMatch store file found (jSeason job) (map fst (jEpisodes job)) 100 "manual"
+            pure (Right (u (jShow job) <> " S" <> show (jSeason job) <> " E" <> u (T.intercalate "," (map (T.pack . show . fst) (jEpisodes job)))))
+          NoEpisodeRef -> pure (Left "no season and episode in its name")
+          NoShowHint -> pure (Left "no show")
+          NoShowMatch why -> pure (Left why)
+          ShowDetailsFailed _ why -> pure (Left ("TMDB has no such show (" <> why <> ")"))
+          SeasonFailed _ se why -> pure (Left ("TMDB has no season " <> show se <> " of it (" <> why <> ")"))
+          EpisodeMissing _ se missing -> pure (Left ("season " <> show se <> " has no episode " <> u (T.intercalate "," (map (T.pack . show) missing))))
+    cSay cfg ("[tv-assign] file " <> show file <> " as tv:" <> show ident <> " -> " <> either ("REFUSED: " <>) id said)
+    pure (file, said)
 
 -- ---------------------------------------------------------------------
 -- resolve

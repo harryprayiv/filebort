@@ -116,10 +116,51 @@ main = do
     (length (asked (snd (update (GotEdits 12 (desk "a.flac\tgenre\tHard Bop\tmusic\tapplied\t\\N\t\\N\n")) batch))) == 4)
   check "a reply about another batch is left alone" (asked (snd (update (GotEdits 11 (desk "")) batch)) == [])
 
+  -- The cursor (PageKeepsTheCursor).
+  let sent = fst (update ApplyEdit typed)
+  check "what was sent to be written is let go, so the next files can be chosen" (sent.picked == [] && sent.rev.panel /= typed.rev.panel)
+  let next = after [ GotBatch (desk "12\t2\t2\n"), Toggle "c.flac" false, TypeField "genre" "Bebop" ] sent
+  let watched = fst (update (GotEdits 12 (desk "a.flac\tgenre\tHard Bop\tmusic\tasked\t\\N\t\\N\n")) next)
+  check "a batch being watched does not draw the boxes again" (watched.rev.panel == next.rev.panel && watched.rev.batch /= next.rev.batch)
+  let finished = fst (update (GotEdits 12 (desk "a.flac\tgenre\tHard Bop\tmusic\tapplied\t\\N\t\\N\n")) next)
+  check "a batch finishing keeps what has been chosen and typed since" (finished.picked == [ "c.flac" ] && finished.typed == next.typed && finished.rev.panel == next.rev.panel)
+  let relisted = fst (update (GotTracks finished.seq false (desk (track "a.flac" "s1" "Hard Bop" <> track "c.flac" "s3" "Jazz"))) finished)
+  check "the list coming again does not draw the boxes again while what is chosen is still listed" (relisted.picked == [ "c.flac" ] && relisted.rev.panel == next.rev.panel)
+  check "a chosen file the list no longer has is let go"
+    ((fst (update (GotTracks finished.seq false (desk (track "a.flac" "s1" "Hard Bop"))) finished)).picked == [])
+  check "marks arriving do not draw the boxes again" ((fst (update (GotMarksOn next.seq (desk "s3\tfavorite\t\t7\n")) next)).rev.panel == next.rev.panel)
+  check "asking for more while rows are on their way asks for nothing" (asked (snd (update More (fst (update More listed)))) == [])
+
+  -- One file by itself.
+  let opened = fst (update (OpenFile "9") both)
+  check "opening a file asks for it whole and for what is said of it"
+    (asked (snd (update (OpenFile "9") both)) == [ "POST video/v1/file file\t9\n", "POST video/v1/marked subject\t9\n" ])
+  let movie = "file\t9\tmovie\tMystery.Movie.2019.mkv\tin\t/q/in/Mystery.Movie.2019.mkv\tstaging\tMystery Movie\t2019\t6000\t1080\th264\t99\n"
+  check "a desk that cannot assign is not asked to search"
+    (asked (snd (update (GotFile "9" (desk movie)) opened)) == [])
+  let able = after [ GotDesk MusicDesk musicHere, GotDesk VideoDesk (desk "library\tvideo\nassign\t1\n"), OpenFile "9" ] initial
+  check "a waiting file with a title read from its name is looked for at once, with its year"
+    (asked (snd (update (GotFile "9" (desk movie)) able)) == [ "POST video/v1/search kind\tmovie\nq\tMystery Movie\nyear\t2019\n" ])
+  let shown = fst (update (GotFile "9" (desk movie)) able)
+  check "an IMDB id is looked for as one" (asked (snd (update Find (fst (update (TypeFind " tt0113277 ") shown)))) == [ "POST video/v1/search kind\tmovie\nimdb\ttt0113277\n" ])
+  check "an answer from TMDB does not draw the box the title was typed in again"
+    ((fst (update (GotFound "9" (desk "777\tMystery Movie\t\t2019-05-01\t\t\n")) shown)).rev.detail == shown.rev.detail)
+  check "a mark made with a file on show is on that file, at the movie and TV door"
+    (asked (snd (update (Favorite true) shown)) == [ "POST video/v1/mark kind\tfavorite\nby\tdesk\nsubject\t9\tMystery.Movie.2019.mkv\n" ])
+  check "a moment typed as minutes and seconds is a still at that thousandth" (map _.extra (after [ TypeAt "50:00", AddStill ] shown).detail == Just [ 500 ])
+  let episode = "file\t11\tepisode\tsev finale.mkv\tSev\t/q/tv/Sev/sev finale.mkv\tstaging\t\\N\t\\N\t3000\t1080\th264\t12\n"
+  let ep = after [ GotWaiting (desk "10\tSeverance.S02E03.mkv\tSev\tSeverance\t\\N\n11\tsev finale.mkv\tSev\t\\N\t\\N\n12\tother.mkv\tElse\t\\N\t\\N\n"), OpenFile "11", GotFile "11" (desk episode) ] able
+  check "an episode is not assigned before its show is chosen" (asked (snd (update AssignEpisode ep)) == [])
+  let withShow = after [ PickShow { tmdb: "10", title: "Severance", original: "", date: "2022-02-18", overview: "", poster: "" }, TypeSeason "2", TypeEpisodes "3, 4" ] ep
+  check "an episode is assigned with its show, its season and every episode typed"
+    (asked (snd (update AssignEpisode withShow)) == [ "POST video/v1/assign-episode file\t11\nshow\t10\nseason\t2\nepisode\t3\nepisode\t4\n" ])
+  check "a show said for a folder is said for the waiting files of that folder and no others"
+    (asked (snd (update AssignFolder withShow)) == [ "POST video/v1/assign-show show\t10\nfile\t10\nfile\t11\n" ])
+
   -- Taking out.
   let review = after [ Go ReviewTab ] both
   check "review asks both doors what waits"
-    (asked (snd (update (Go ReviewTab) both)) == [ "POST video/v1/pending ", "POST video/v1/marks kind\twrong\n", "POST video/v1/quarantined ", "POST music/v1/marks kind\twrong\n", "POST music/v1/quarantined " ])
+    (asked (snd (update (Go ReviewTab) both)) == [ "POST video/v1/pending ", "POST video/v1/pending-episodes ", "POST video/v1/marks kind\twrong\n", "POST video/v1/quarantined ", "POST music/v1/marks kind\twrong\n", "POST music/v1/quarantined " ])
   check "taking out first asks what would go" (asked (snd (update (AskTakeOut VideoDesk [ 3 ]) review)) == [ "POST video/v1/quarantine mark\t3\ndry\t1\n" ])
   let dry = fst (update (GotDry VideoDesk [ 3 ] (desk "3\t9\t/m/Heat (1995)\t/q/Movies/Heat (1995)\t\\N\n")) review)
   check "what would go is shown before anything moves"

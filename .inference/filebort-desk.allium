@@ -42,10 +42,19 @@
 --     taken out.
 --   * A label is kept in the database and is not written into a file's
 --     tags or an NFO.
---   * No search of TMDB from the page. A movie is assigned from what
---     the resolver was offered, or by its TMDB number.
---   * An episode cannot be assigned by hand. filebort has no
---     tv-assign verb for the door to stand on.
+--   * A file already in the library that was matched to the wrong
+--     movie or episode can be looked at, marked and taken out, and its
+--     match can be said again, but its name does not follow: only the
+--     rename stage names a file, and it names files that are waiting,
+--     not files put away. Sending a library file back through the
+--     renamer is the next thing to build (MatchSaidOfALibraryFile).
+--   * A title TMDB does not have cannot be named here. An IMDB id is
+--     looked up at TMDB (/find), which answers only for what TMDB also
+--     holds. The renamer names a file from a TMDB record and has no
+--     other source.
+--   * The lists are not windowed. nixtune's page draws only the rows
+--     on screen (its Library.purs, sliceFor); this page draws every
+--     row it has, 200 at a time, and every value of a column.
 --   * A cover, a booklet or an NFO left alone in a folder whose only
 --     audio or video file was taken out stays where it is.
 --   * The page asks for the first 200 rows of a list and then for more
@@ -320,6 +329,102 @@ rule AssignByHand {
 }
 
 -- ---------------------------------------------------------------------
+-- Saying what a file is (added 2026-12-31, after the first day's use)
+--
+-- The owner: "we need to fix this MAJOR issue: an episode cannot be
+-- assigned by hand ... There are tons of TV shows that I simply cannot
+-- get into my library without manually editing or creating an nfo file
+-- that resides alongside them." And: "we should be able to query tmdb
+-- directly from our interface because I end up opening it in another
+-- window", "I also should be able to see a frame of the video I am
+-- trying to identify", "a still of the beginning of the credits so we
+-- can look at the top billing".
+
+rule EpisodeAssignedByHand {
+    when: `filebort tv-assign FILE SHOW SEASON EPISODE[,EPISODE]`, or POST /v1/assign-episode at
+          the video desk with a file's id, a show's TMDB number, a season and one or more episodes
+    requires: the file is one the renamer read as an episode; a TMDB key is configured
+    ensures: TMDB is asked for the show and for the season, and every episode named must be in it
+    ensures: then the file's matches are replaced by these, as made by hand at confidence 100,
+             which tv-resolve never replaces
+    ensures: otherwise nothing is written and the reason is the reply
+    ensures: an episode the kept season lacks is asked of TMDB once more before it is refused,
+             since a season is kept as it was when first asked for and a show still being
+             broadcast gains episodes after that
+    -- This is what an NFO beside the file was written by hand to do.
+    -- Tried 2026-12-31 against PostgreSQL 16 with a show and a season
+    -- put in the renamer's own cache tables by hand: a file with no
+    -- number in its name was given S2 E3,4 by the verb and S2 E4 by
+    -- the desk, each written as manual at 100; episode 99 was refused
+    -- with the season named; a file already in the library was refused.
+    -- NOT TRIED against TMDB itself: the workspace cannot reach it.
+}
+
+rule ShowSaidForFiles {
+    when: POST /v1/assign-show at the video desk with a show's TMDB number and files' ids
+    ensures: each file is resolved as tv-resolve resolves it, with the show given and so not
+             searched for: the season and episode are read from the file's name and folders
+    ensures: a file whose season and episode are found in that show is matched as made by hand
+    ensures: the reply has a line for each file: its id, and either the match or why not
+             (no SxxEyy in the name, the season has no such episode)
+    -- For a season whose files are numbered but whose show the
+    -- resolver could not find: one answer places the whole folder.
+    -- A file with no number in its name is then EpisodeAssignedByHand's.
+    -- Tried 2026-12-31: of two waiting files in one folder,
+    -- Severance.S02E03.mkv was placed and "sev finale.mkv" was answered
+    -- "no season and episode in its name".
+}
+
+rule PendingEpisodesAreListed {
+    when: POST /v1/pending-episodes
+    ensures: every file read as an episode, waiting, with no match: its id, name, folder, and the
+             title and year read from its name
+}
+
+rule TmdbIsSearchedFromThePage {
+    when: POST /v1/search at the video desk: `kind` movie or tv, and `q` a title with an optional
+          `year`, or `imdb` an id (tt and digits)
+    requires: a TMDB key is configured
+    ensures: by title, what TMDB's search answers, through the same cache the resolver keeps:
+             for each, its number, title, original title, date, the start of its overview and
+             the path of its poster
+    ensures: by IMDB id, what TMDB's /find answers for that id, of the kind asked for. TMDB
+             itself is asked, not the renamer's cache: for an id it already holds, the cache
+             answers with a number and no name
+    ensures: POST /v1/season with a show and a season lists that season's episodes, number and title
+}
+
+rule FileIsShownWhole {
+    when: POST /v1/file at the video desk with a file's id
+    ensures: what the renamer holds of it: kind, name, folder, path, stage, what was read from its
+             name, length, picture, size, and its match with how and how surely it was made
+}
+
+rule StillsOfAFile {
+    when: GET /v1/still/ID/N at the video desk, N a thousandth of the file's length from 0 to 999
+    ensures: one frame of the file from that point, as a JPEG 640 wide; with /big after it, 1280
+    ensures: ffmpeg seeks to the point before it reads, so a frame costs a short read wherever
+             the file is, and at most two are made at a time
+    ensures: the reply may be kept by a browser for a day; the desk keeps none
+    ensures: a file that is not where the database says, or has no length, is answered 404
+    -- The page asks for a few from the start (opening titles), a few
+    -- from the body, and a few from the last tenth, where the credits
+    -- are. Where the credits begin is not known to anything here: the
+    -- page shows 90, 93, 96 and 98 hundredths and any time typed.
+    -- Tried 2026-12-31 on a 60 second 720p H.264 file on a local disk:
+    -- a still in 0.06 s and 14 kB, the large one 41 kB; ten asked for
+    -- at once by the page all came. NOT TRIED: a real film over NFS, a
+    -- 10-bit or HDR picture, a file with no keyframe near the point.
+}
+
+rule MatchSaidOfALibraryFile {
+    when: /v1/assign or /v1/assign-episode names a file whose stage is not `staging`
+    ensures: it is refused: "this file is already put away; its name would not follow"
+    -- NOT BUILT: the way back through the renamer. Until it is, a
+    -- wrong match in the library is marked wrong and taken out.
+}
+
+-- ---------------------------------------------------------------------
 -- The doors
 
 rule TheApiStillOnlyReads {
@@ -390,6 +495,43 @@ rule PageIsOneAppForEveryKind {
     ensures: taking out first shows what would go (dry 1) and moves nothing until that is agreed
 }
 
+rule PageKeepsTheCursor {
+    -- Found 2026-12-31 by the owner on his library: "the text box keeps
+    -- deselecting itself in the fields I am trying to type into".
+    -- Reproduced in headless Chrome: a batch being written drew the
+    -- whole side panel again at every look (every 700 ms), the boxes
+    -- with it, and when the batch was done the list was asked for
+    -- again with nothing chosen. Typing while an earlier batch was
+    -- still being written lost the cursor after one letter.
+    ensures: the boxes are drawn again only when what is chosen changes, and by nothing else: not
+             a batch's progress, not marks arriving, not more rows arriving
+    ensures: a batch's progress is a part of the page of its own
+    ensures: when a batch is done the list is asked for again with what is chosen, and what is
+             typed, kept; a chosen file that the batch moved is no longer chosen
+    ensures: asking for more rows while more are on their way asks for nothing
+    -- Tried 2026-12-31 after the change, the same test: 22 letters typed
+    -- while a batch was written, the cursor in the box after every one,
+    -- and the two files chosen and the text typed still there when the
+    -- batch was done. Each ensures above is a case in test/ModelSpec.purs.
+    -- One batch is watched at a time. A second batch sent while the
+    -- first is being written is written too, but the page then shows
+    -- and can undo only the second.
+}
+
+rule PageShowsOneFile {
+    when: a movie's card or an episode's row is opened (a click, a tap, Enter), or a file under
+          Review is opened
+    ensures: the file is shown whole (FileIsShownWhole) with its stills (StillsOfAFile), and a
+             still opens larger
+    ensures: it can be marked a favorite, wrong or with a label from there
+    ensures: where the file is waiting and the desk can assign, TMDB is searched from there
+             (the title read from the name is already in the box), an IMDB id or a TMDB number
+             is taken, and "It is this" assigns it; for an episode, the show found, a season
+             and the episodes
+    ensures: a card or a row is chosen, for marking many at once, by its own small control,
+             not by opening it
+}
+
 rule PageEditsTags {
     when: tracks are chosen in Music and the music desk says edits 1
     ensures: each field shows the value the chosen tracks share, or that they differ
@@ -416,8 +558,8 @@ rule PageIsOnlyItsModel {
     ensures: a reply to a list asked for before the list was asked for again is dropped
     ensures: test/ModelSpec.purs tries update's rules under node in the build, and a case that
              fails stops the build
-    -- 31 cases on 2026-12-31, compiled with purs 0.15.16 from the 82
-    -- packages spago.lock names and no others.
+    -- 45 cases on 2026-12-31 (evening), compiled with purs 0.15.16 from
+    -- the 82 packages spago.lock names and no others.
 }
 
 -- ---------------------------------------------------------------------

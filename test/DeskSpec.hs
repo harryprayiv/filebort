@@ -2,7 +2,7 @@ module DeskSpec (spec) where
 
 import Data.ByteString.Char8 qualified as B
 import Data.Either (isLeft)
-import Filebort.VideoDesk (heldPath, posterNames, sidecars, sortOf)
+import Filebort.VideoDesk (heldPath, posterNames, searchRows, sidecars, sortOf, stillArgs)
 import Nixtune.Catalog.Api (bodyLines)
 import Nixtune.Catalog.Desk (EditAsk (..), latest, quarantineOf, readEditAsk)
 import Nixtune.Catalog.Marks (Ask (..), Kind (..), maxSubjects, readAsk, reasons)
@@ -152,3 +152,24 @@ spec = do
     it "orders movies by a name it knows, and by title for any other" $ do
       sortOf "year" `shouldBe` "coalesce(m.year, f.hint_year)"
       sortOf "size; drop table files" `shouldBe` sortOf "title"
+  describe "what TMDB answered, as lines for the page" $ do
+    it "reads a movie search: number, title, original title, date, overview on one line, poster" $
+      searchRows "movie" "{\"results\":[{\"id\":949,\"title\":\"Heat\",\"original_title\":\"Heat\",\"release_date\":\"1995-12-15\",\"overview\":\"A  thief\\nand a cop.\",\"poster_path\":\"/h.jpg\"},{\"id\":5}]}"
+        `shouldBe` Right [ [ Just "949", Just "Heat", Just "Heat", Just "1995-12-15", Just "A thief and a cop.", Just "/h.jpg" ] ]
+    it "reads a show search by its name and first air date" $
+      searchRows "tv" "{\"results\":[{\"id\":10,\"name\":\"Severance\",\"original_name\":\"Severance\",\"first_air_date\":\"2022-02-18\",\"overview\":\"\",\"poster_path\":null}]}"
+        `shouldBe` Right [ [ Just "10", Just "Severance", Just "Severance", Just "2022-02-18", Just "", Just "" ] ]
+    it "reads a find by IMDB id for the kind asked for, and not the other" $ do
+      let found = "{\"movie_results\":[{\"id\":949,\"title\":\"Heat\",\"release_date\":\"1995-12-15\"}],\"tv_results\":[{\"id\":10,\"name\":\"Severance\"}]}"
+      map (take 2) <$> searchRows "movie" found `shouldBe` Right [ [ Just "949", Just "Heat" ] ]
+      map (take 2) <$> searchRows "tv" found `shouldBe` Right [ [ Just "10", Just "Severance" ] ]
+    it "opens the envelope uniDork keeps a search in" $
+      map (take 1) <$> searchRows "movie" "{\"key\":\"heat\",\"response\":{\"results\":[{\"id\":949,\"title\":\"Heat\"}]}}" `shouldBe` Right [ [ Just "949" ] ]
+    it "says so when the answer is not TMDB's" $ do
+      searchRows "movie" "<html>" `shouldBe` Left "TMDB's answer is not JSON"
+      searchRows "movie" "{\"status_code\":7}" `shouldBe` Left "TMDB's answer has no results"
+  describe "a still of a file" $
+    it "seeks before the file is read, and never to before its start" $ do
+      take 7 (stillArgs "/m/a b.mkv" 754.5 640) `shouldBe` [ "-nostdin", "-loglevel", "error", "-ss", "754.5", "-i", "/m/a b.mkv" ]
+      stillArgs "/m/a.mkv" (-3) 1280 !! 4 `shouldBe` "0.0"
+      ("scale=1280:-2" `elem` stillArgs "/m/a.mkv" 1 1280) `shouldBe` True

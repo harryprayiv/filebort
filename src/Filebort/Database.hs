@@ -28,6 +28,8 @@ module Filebort.Database
   , recordMatch
   , recordCandidates
   , assignManually
+  , fileKind
+  , forgetSeason
   , EpisodeRow (..)
   , unresolvedEpisodes
   , recordEpisodeMatch
@@ -219,6 +221,21 @@ assignManually (Store db) file tmdb = do
   run db [ n file, n tmdb ] "DELETE FROM associations USING _in WHERE file_id = c1::bigint"
   Psql.exec db "INSERT INTO associations (file_id, tmdb_id, confidence, match_source) SELECT c1::bigint, c2::integer, 100, 'manual' FROM _in ON CONFLICT (file_id, tmdb_id) DO UPDATE SET confidence = 100, match_source = 'manual', associated_at = NOW()"
   Psql.exec db "DELETE FROM resolve_candidates USING _in WHERE file_id = c1::bigint"
+
+-- | What a file was read as, where it has got to, its name and its
+-- path. Nothing for a number no file has.
+fileKind :: Store -> Int -> IO (Maybe (Text, Text, Text, Text))
+fileKind (Store db) file = do
+  rs <- ask db [ n file ] "SELECT f.media_kind, f.stage, f.original_name, f.original_path FROM files f, _in WHERE f.file_id = c1::bigint"
+  pure $ case rs of
+    [ [ kind@(Just _), stage@(Just _), name@(Just _), path@(Just _) ] ] -> Just (txt kind, txt stage, txt name, txt path)
+    _ -> Nothing
+
+-- | Forget what TMDB said of a season, so that it is asked again. A
+-- kept season is never asked for twice by itself, and a show still
+-- being broadcast gains episodes after its season was first kept.
+forgetSeason :: Store -> Int -> Int -> IO ()
+forgetSeason (Store db) ident season = run db [ n ident, n season ] "DELETE FROM tmdb_season_cache USING _in WHERE tmdb_show_id = c1::integer AND season = c2::integer"
 
 data EpisodeRow = EpisodeRow
   { erId :: !Int

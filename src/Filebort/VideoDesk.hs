@@ -61,7 +61,52 @@
 --                         `tmdb` and the movie's number. It is
 --                         `filebort movie-assign`, with its check that
 --                         TMDB knows the number. The next run of the
---                         stages renames the file as that movie.
+--                         stages renames the file as that movie. Only
+--                         a file that is waiting is taken (Stages.waiting).
+--
+--   POST /v1/assign-episode
+--                         Say which episode a file is: `file`, `show`
+--                         (the show's TMDB number), `season`, and
+--                         `episode` once for each episode the file
+--                         holds. It is `filebort tv-assign`.
+--
+--   POST /v1/assign-show  Say which show files are of: `show`, and
+--                         `file` once for each. Each file's season and
+--                         episode are read from its name, as
+--                         tv-resolve reads them. A line for each file:
+--                         its id, what it was matched to, and why not
+--                         when it was not.
+--
+--   POST /v1/pending-episodes
+--                         The files read as episodes that are waiting
+--                         with no match: id, name, folder, and the
+--                         title and year read from the name.
+--
+--   POST /v1/search       Ask TMDB: `kind` movie or tv, and `q` a title
+--                         (with `year` for a movie, if wanted) or
+--                         `imdb` an IMDB id. A line for each answer:
+--                         the TMDB number, title, original title, date,
+--                         the start of the overview, the poster's path.
+--
+--   POST /v1/season       The episodes of a season: `show`, `season`.
+--                         A line for each: its number and its title.
+--
+--   POST /v1/file         One file whole: `file` and its id. A line
+--                         `file` with its id, kind, name, folder, path,
+--                         stage, the title and year read from its
+--                         name, its length in seconds, height, codec
+--                         and size; then a line `movie` (the TMDB
+--                         number, title, year, how it was matched, how
+--                         surely) or lines `episode` (the show's
+--                         number, its name, season, episode, the
+--                         episode's title, how, how surely).
+--
+--   GET  /v1/still/ID/N   One frame of a file as a JPEG 640 wide, from
+--                         N thousandths of the way through it (0 to
+--                         999). /v1/still/ID/N/big is 1280 wide. ffmpeg
+--                         seeks before it reads, so a frame is a short
+--                         read; two are made at a time at most. 404
+--                         when the file is not there or has no length.
 --
 --   GET  /v1/poster/ID    The picture in a file's folder, for a page
 --                         to show: poster.jpg, folder.jpg or the
@@ -100,7 +145,10 @@
 -- gives it the stage it had.
 module Filebort.VideoDesk
   ( VideoDesk (..)
+  , Asking (..)
   , desk
+  , searchRows
+  , stillArgs
   , schema
   , sortOf
   , sidecars
@@ -115,9 +163,20 @@ import Data.ByteString (ByteString)
 import Data.ByteString.Char8 qualified as B
 import Data.Char (toLower)
 import Data.List (isPrefixOf, isSuffixOf)
-import Data.Maybe (fromMaybe, isJust)
-import Filebort.Stages (acrossMounts)
-import Nixtune.Catalog.Api (Request (..), bodyLines, plain, respond, serveOn, tsv)
+import Data.Maybe (fromMaybe, isJust, mapMaybe)
+import Control.Concurrent.QSem (QSem, newQSem, signalQSem, waitQSem)
+import Control.Exception (bracket_)
+import Data.Text qualified as T
+import Data.Text.Encoding (decodeUtf8With, encodeUtf8)
+import Data.Text.Encoding.Error (lenientDecode)
+import Filebort.Database (Store)
+import Filebort.Database qualified as Store
+import Filebort.Stages (Config, acrossMounts, assignEpisode, assignMovie, assignShow, waiting)
+import Filebort.Tmdb (Api (..), Raw (..), apiFrom)
+import Nixtune.Catalog.Api (Request (..), bodyLines, keepable, plain, respond, serveOn, tsv)
+import Nixtune.Catalog.Child (capture)
+import Nixtune.Catalog.Json (Value (..))
+import Nixtune.Catalog.Json qualified as Json
 import Nixtune.Catalog.Catalog (text, untext)
 import Nixtune.Catalog.Marks qualified as Marks
 import Nixtune.Catalog.Psql (Db, copyIn, exec, rows)
@@ -136,9 +195,14 @@ data VideoDesk = VideoDesk
   , vTv :: !FilePath
   -- ^ the TV library's root
   , vQuarantine :: !(Maybe FilePath)
-  , vAssign :: !(Maybe (Int -> Int -> IO ()))
-  -- ^ `filebort movie-assign`, when a TMDB key is there
+  , vTmdb :: !(Maybe Asking)
+  -- ^ the renamer's own store and TMDB, when a TMDB key is there
+  , vFfmpeg :: !FilePath
   }
+
+-- | Work done with the renamer's configuration, its store and TMDB, as
+-- a stage is run: a movie or an episode assigned, TMDB searched.
+newtype Asking = Asking (forall a. (Config -> Store -> Raw -> IO a) -> IO a)
 
 say :: String -> IO ()
 say = hPutStrLn stderr
@@ -238,21 +302,75 @@ desk v = do
   say
     ( "desk: movies and TV; "
         <> maybe "no quarantine folder is configured (FILEBORT_PATH_QUARANTINE), so nothing is taken out" ("files taken out go to " <>) (vQuarantine v)
-        <> maybe "; no TMDB key, so no movie is assigned by hand here" (const "; a movie can be assigned by hand") (vAssign v)
+        <> maybe "; no TMDB key, so nothing is assigned by hand or searched for here" (const "; movies and episodes can be assigned by hand") (vTmdb v)
     )
-  serveOn "desk" (vListen v) (route v held)
+  stills <- newQSem 2
+  serveOn "desk" (vListen v) (route v held stills)
 
-route :: VideoDesk -> Held -> Request -> ByteString -> IO ByteString
-route v held r body = case (target r, method r) of
+-- | What TMDB answered, as lines for a page: the number, the title,
+-- the original title, the date, the start of the overview and the
+-- poster's path. `kind` is movie or tv. A search's answer has
+-- `results`; a /find by IMDB id has `movie_results` and `tv_results`,
+-- and the one of the kind asked for is read. uniDork's envelope around
+-- a kept search (Tmdb.parsed) is opened.
+searchRows :: ByteString -> ByteString -> Either String [[Maybe ByteString]]
+searchRows kind body = case Json.parse body of
+  Nothing -> Left "TMDB's answer is not JSON"
+  Just outer ->
+    let doc = fromMaybe outer (Json.at [ "response" ] outer)
+        found = case (Json.at [ "results" ] doc, Json.at [ if kind == "tv" then "tv_results" else "movie_results" ] doc) of
+          (Just (Array rs), _) -> Just rs
+          (_, Just (Array rs)) -> Just rs
+          _ -> Nothing
+     in maybe (Left "TMDB's answer has no results") (Right . mapMaybe one) found
+  where
+    word name r = fromMaybe "" (Json.at [ name ] r >>= Json.text)
+    either' a b r = if B.null (word a r) then word b r else word a r
+    short = encodeUtf8 . T.take 280 . T.unwords . T.words . decodeUtf8With lenientDecode
+    one r = do
+      ident <- Json.at [ "id" ] r >>= Json.number
+      let title = either' "title" "name" r
+      if B.null title
+        then Nothing
+        else
+          Just
+            [ Just (B.pack (show (round ident :: Int)))
+            , Just title
+            , Just (either' "original_title" "original_name" r)
+            , Just (either' "release_date" "first_air_date" r)
+            , Just (short (word "overview" r))
+            , Just (word "poster_path" r)
+            ]
+
+-- | What ffmpeg is run with for one frame: the seek comes before the
+-- input, so it jumps to the nearest keyframe before that second and
+-- reads on from there, and the frame goes to its output as a JPEG.
+stillArgs :: FilePath -> Double -> Int -> [String]
+stillArgs path second width =
+  [ "-nostdin", "-loglevel", "error", "-ss", show (max 0 second), "-i", path, "-frames:v", "1", "-an", "-sn"
+  , "-vf", "scale=" <> show width <> ":-2", "-pix_fmt", "yuvj420p", "-q:v", "6", "-f", "mjpeg", "pipe:1"
+  ]
+
+route :: VideoDesk -> Held -> QSem -> Request -> ByteString -> IO ByteString
+route v held stills r body = case (target r, method r) of
   ("/v1/desk", "GET") ->
     pure . tsv $
       [ [ Just "library", Just "video" ]
       , [ Just "edits", Just "0" ]
-      , [ Just "assign", Just (if isJust (vAssign v) then "1" else "0") ]
+      , [ Just "assign", Just (if isJust (vTmdb v) then "1" else "0") ]
       , [ Just "quarantine", Just (if isJust (vQuarantine v) then "1" else "0") ]
       , Just "reasons" : map Just Marks.reasons
       ]
   (t, "GET") | Just rest <- B.stripPrefix "/v1/poster/" t, Just (n, "") <- B.readInt rest -> poster n
+  (t, "GET")
+    | Just rest <- B.stripPrefix "/v1/still/" t
+    , Just (n, more) <- B.readInt rest
+    , Just (at, size) <- B.readInt (B.drop 1 more)
+    , B.take 1 more == "/"
+    , size `elem` [ "", "/big" ]
+    , at >= 0
+    , at < 1000 ->
+        still n at (if B.null size then 640 else 1280)
   (t, "POST")
     | Just asked <- Marks.route t ls -> either refuse (answering tsv) asked
     | t == "/v1/movies" -> answering tsv (\db -> ask db (word "q") (word "marked") 0 >> rows db moviesStatement)
@@ -261,14 +379,48 @@ route v held r body = case (target r, method r) of
         (n : _) -> answering tsv (\db -> ask db "" "" n >> rows db episodesStatement)
         [] -> refuse "say which: a line of show and its number"
     | t == "/v1/pending" -> answering tsv (`rows` pendingStatement)
-    | t == "/v1/assign" -> case (vAssign v, numbers "file", numbers "tmdb") of
-        (Nothing, _, _) -> refuse "this desk has no TMDB key, so it cannot check a movie's number"
-        (Just assign, file : _, movie : _) -> do
-          r' <- try (assign file movie)
-          case r' of
-            Left (e :: SomeException) -> pure (plain 503 (B.pack (show e) <> "\n"))
-            Right () -> answering assigned (\db -> ask db "" "" file >> rows db ("select a.tmdb_id from associations a, vdesk_ask o where a.file_id = o.n and a.match_source = 'manual' and a.tmdb_id = " <> B.pack (show movie)))
+    | t == "/v1/assign" -> case (numbers "file", numbers "tmdb") of
+        (file : _, movie : _) -> tmdbWork $ \cfg store raw -> do
+          can <- waiting store "movie" file
+          case can of
+            Left why -> pure (plain 400 (text why <> "\n"))
+            Right _ -> do
+              assignMovie cfg store raw file movie
+              now <- Store.fileKind store file
+              written <- withDb v held (\db -> ask db "" "" file >> rows db ("select a.tmdb_id from associations a, vdesk_ask o where a.file_id = o.n and a.match_source = 'manual' and a.tmdb_id = " <> B.pack (show movie)))
+              pure $ case (now, written) of
+                (Just _, Right (_ : _)) -> plain 200 "ok\n"
+                _ -> plain 400 "nothing was written: TMDB does not know that number\n"
         _ -> refuse "a line of file and its id, and a line of tmdb and the movie's number"
+    | t == "/v1/assign-episode" -> case (numbers "file", numbers "show", numbers0 "season", numbers0 "episode") of
+        (file : _, ident : _, season : _, eps@(_ : _)) -> tmdbWork $ \cfg store raw ->
+          either (\why -> plain 400 (text why <> "\n")) (const (plain 200 "ok\n")) <$> assignEpisode cfg store raw file ident season eps
+        _ -> refuse "a line each of file, show and season, and a line of episode for each episode the file holds"
+    | t == "/v1/assign-show" -> case (numbers "show", numbers "file") of
+        (ident : _, files@(_ : _)) -> tmdbWork $ \cfg store raw ->
+          tsv . map (\(file, said) -> [ Just (B.pack (show file)), either (const Nothing) (Just . text) said, either (Just . text) (const Nothing) said ]) <$> assignShow cfg store raw ident (take 500 files)
+        _ -> refuse "a line of show and its TMDB number, and a line of file for each file"
+    | t == "/v1/pending-episodes" ->
+        answering tsv (`rows` "select f.file_id, f.original_name, substring(f.original_path from '([^/]+)/[^/]+$'), f.hint_title, f.hint_year from files f left join episode_associations a on a.file_id = f.file_id where a.file_id is null and f.media_kind = 'episode' and f.stage = 'staging' order by f.original_path limit 2000")
+    | t == "/v1/search" -> case (word "kind", word "q", word "imdb") of
+        (kind, q, imdb)
+          | kind `notElem` [ "movie", "tv" ] -> refuse "a line of kind: movie or tv"
+          | not (B.null imdb) ->
+              if B.take 2 imdb == "tt" && B.length imdb < 16 && B.all (`elem` ['0' .. '9']) (B.drop 2 imdb) && B.length imdb > 2
+                -- TMDB itself, not the store in front of it: for an id it
+                -- already holds, the store answers with a number and no name.
+                then tmdbWork $ \_ _ raw -> answered kind <$> rFind raw (decodeUtf8With lenientDecode imdb)
+                else refuse "an IMDB id is tt and digits"
+          | B.null q || B.length q > 200 -> refuse "a line of q, the title to look for, or a line of imdb"
+          | kind == "movie" -> tmdbWork $ \_ store raw -> answered kind <$> rSearchMovie (Store.cached store raw) (decodeUtf8With lenientDecode q) (number "year" 0)
+          | otherwise -> tmdbWork $ \_ store raw -> answered kind <$> rSearchShow (Store.cached store raw) (decodeUtf8With lenientDecode q)
+    | t == "/v1/season" -> case (numbers "show", numbers0 "season") of
+        (ident : _, season : _) -> tmdbWork $ \_ store raw ->
+          either (\why -> plain 400 (text why <> "\n")) (tsv . map (\(e, title) -> [ Just (B.pack (show e)), Just (encodeUtf8 title) ])) <$> seasonOf (apiFrom (Store.cached store raw)) ident season
+        _ -> refuse "a line of show and a line of season"
+    | t == "/v1/file" -> case numbers "file" of
+        (n : _) -> answering tsv (\db -> ask db "" "" n >> rows db fileStatement)
+        [] -> refuse "say which: a line of file and its id"
     | t == "/v1/quarantine" -> case (vQuarantine v, numbers "mark") of
         (Nothing, _) -> refuse "this desk has no quarantine folder (FILEBORT_PATH_QUARANTINE), so it takes nothing out"
         (_, []) -> refuse "say which: a line of mark and an open wrong mark's number"
@@ -283,16 +435,24 @@ route v held r body = case (target r, method r) of
     ls = bodyLines body
     pairs = [ (k, val) | [ Just k, Just val ] <- ls ]
     word name = fromMaybe "" (lookup name pairs)
-    numbers name = [ n | (k, val) <- pairs, k == name, Just (n, rest) <- [ B.readInt val ], B.null rest, n > 0 ]
+    numbers name = filter (> 0) (numbers0 name)
+    -- A season can be 0: the specials.
+    numbers0 name = [ n | (k, val) <- pairs, k == name, Just (n, rest) <- [ B.readInt val ], B.null rest, n >= 0, n < 100000000 ]
+    answered kind = either (\why -> plain 503 (text why <> "\n")) (either (\why -> plain 503 (text why <> "\n")) tsv . searchRows kind)
+    -- Work with the renamer's store and TMDB. What goes wrong in it
+    -- (TMDB not reached, the store not opened) is the reply.
+    tmdbWork :: (Config -> Store -> Raw -> IO ByteString) -> IO ByteString
+    tmdbWork work = case vTmdb v of
+      Nothing -> refuse "this desk has no TMDB key, so it cannot ask TMDB"
+      Just (Asking with) -> do
+        done <- try (with work)
+        pure (either (\(e :: SomeException) -> plain 503 (B.pack (show e) <> "\n")) id done)
     number name fallback = case numbers name of
       (n : _) -> n
       [] -> fallback
-    known = [ "/v1/desk", "/v1/mark", "/v1/unmark", "/v1/settle", "/v1/marks", "/v1/marked", "/v1/movies", "/v1/shows", "/v1/episodes", "/v1/pending", "/v1/assign", "/v1/quarantine", "/v1/restore", "/v1/quarantined" ]
+    known = [ "/v1/assign-episode", "/v1/assign-show", "/v1/pending-episodes", "/v1/search", "/v1/season", "/v1/file", "/v1/desk", "/v1/mark", "/v1/unmark", "/v1/settle", "/v1/marks", "/v1/marked", "/v1/movies", "/v1/shows", "/v1/episodes", "/v1/pending", "/v1/assign", "/v1/quarantine", "/v1/restore", "/v1/quarantined" ]
     refuse why = pure (plain 400 (B.pack why <> "\n"))
     answering shape work = either (\why -> plain 503 (B.pack why <> "\n")) shape <$> withDb v held work
-    assigned = \case
-      [] -> plain 400 "nothing was written: TMDB does not know that number, or there is no such file\n"
-      _ -> plain 200 "ok\n"
     ask :: Db -> ByteString -> ByteString -> Int -> IO ()
     ask db w kind n = do
       exec db "truncate vdesk_ask"
@@ -332,6 +492,33 @@ route v held r body = case (target r, method r) of
       \ select 'candidate', c.file_id, c.tmdb_id::text, c.title, left(c.release_date, 4), c.score::text, c.score\
       \ from resolve_candidates c join files f on f.file_id = c.file_id where f.stage not in ('missing', 'quarantined')\
       \ ) pending order by file_id, score desc"
+    fileStatement =
+      "select * from (\
+      \ select 'file' as what, f.file_id::text as a, f.media_kind as b, f.original_name as c, substring(f.original_path from '([^/]+)/[^/]+$') as d, f.original_path as e, f.stage as g,\
+      \ f.hint_title as h, f.hint_year::text as i, round(f.duration_sec)::bigint::text as j, f.height::text as k, f.video_codec as l, f.size_bytes::text as m, 0 as o1, 0 as o2\
+      \ from files f, vdesk_ask o where f.file_id = o.n\
+      \ union all\
+      \ select 'movie', m.tmdb_id::text, m.title, m.year::text, a.match_source, a.confidence::text, null, null, null, null, null, null, null, 1, 0\
+      \ from associations a join movies m on m.tmdb_id = a.tmdb_id, vdesk_ask o where a.file_id = o.n\
+      \ union all\
+      \ select 'episode', s.tmdb_show_id::text, s.name, e.season::text, e.episode::text, coalesce(p.title, ''), e.match_source, e.confidence::text, null, null, null, null, null, 2, e.season * 10000 + e.episode\
+      \ from episode_associations e join shows s on s.tmdb_show_id = e.tmdb_show_id\
+      \ left join episodes p on p.tmdb_show_id = e.tmdb_show_id and p.season = e.season and p.episode = e.episode, vdesk_ask o where e.file_id = o.n\
+      \ ) whole order by o1, o2"
+    still n at width = do
+      found <- withDb v held (\db -> ask db "" "" n >> rows db "select f.original_path, f.duration_sec::text from files f, vdesk_ask o where f.file_id = o.n and f.stage not in ('missing', 'quarantined')")
+      case found of
+        Right [ [ Just path, Just long ] ] | [ (seconds, "") ] <- reads (B.unpack long) :: [(Double, String)], seconds > 0 -> do
+          there <- doesFileExist (untext path)
+          if not there
+            then pure (plain 404 "the file is not where the database says\n")
+            else do
+              got <- bracket_ (waitQSem stills) (signalQSem stills) (capture 40 (vFfmpeg v) (stillArgs (untext path) (seconds * fromIntegral at / 1000) width) "")
+              pure $ case got of
+                Right jpeg | B.length jpeg > 100 -> keepable 86400 "image/jpeg" jpeg
+                Right _ -> plain 404 "ffmpeg found no picture there\n"
+                Left why -> plain 503 (text why <> "\n")
+        _ -> pure (plain 404 "no such file, or no length is known for it\n")
     poster n = do
       found <- withDb v held (\db -> ask db "" "" n >> rows db "select f.original_path from files f, vdesk_ask o where f.file_id = o.n")
       case found of

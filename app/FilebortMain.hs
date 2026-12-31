@@ -39,6 +39,7 @@ import Nixtune.Catalog.Verify qualified as Verify
 import Data.Time.Clock.POSIX (getPOSIXTime)
 import System.Environment (getArgs)
 import System.Environment qualified as Environment
+import Data.IORef (newIORef, readIORef, writeIORef)
 import System.Exit (exitFailure)
 import System.IO (BufferMode (..), hPutStrLn, hSetBuffering, hSetEncoding, stderr, stdout)
 
@@ -67,6 +68,8 @@ usage =
     , "    movie-identify            the same, said and not written"
     , "    movie-rename [--dry-run]  staging to buffer, by FILEBORT_FORMAT_MOVIE"
     , "    movie-assign FILE_ID TMDB_ID   say by hand which movie a file is"
+    , "    tv-assign FILE_ID TMDB_SHOW_ID SEASON EPISODE[,EPISODE]"
+    , "                                   say by hand which episode a file is (season 0 is the specials)"
     , "    movie-move [FOLDER] [--dry-run]   buffer to library"
     , "    movie-reconcile  tv-reconcile     probe the buffer again, after changing it by hand"
     , "    tv-probe  tv-resolve  tv-identify  tv-rename [--dry-run]  tv-move [FOLDER] [--dry-run]"
@@ -85,7 +88,8 @@ usage =
     , "    pending                   the movie files resolve could not place, with what TMDB offered"
     , "    desk                      answer a page over HTTP, for ever: the library to look at, marks, a movie assigned"
     , "                              by hand, a file taken out. FILEBORT_DESK_LISTEN (127.0.0.1:8613) is where;"
-    , "                              FILEBORT_PATH_QUARANTINE is where a file taken out is held, on the library's file system"
+    , "                              FILEBORT_PATH_QUARANTINE is where a file taken out is held, on the library's file system;"
+    , "                              FILEBORT_FFMPEG (ffmpeg) makes the stills of a file"
     , "    status                    counts of files by stage, movies, shows, caches, and the backups"
     , "    metrics [--write]         the same counts in Prometheus's text format; --write puts them in FILEBORT_STATUS_FILE,"
     , "                              which every run of movies, tv or all also does when it ends"
@@ -327,6 +331,7 @@ verb name rest = case name of
     user <- envOr "FILEBORT_DB_USER" "postgres"
     dbName <- envOr "FILEBORT_DB_NAME" "filebort"
     psql <- envOr "FILEBORT_PSQL" "psql"
+    ffmpeg <- envOr "FILEBORT_FFMPEG" "ffmpeg"
     let target = "host=" <> host <> " port=" <> port <> " user=" <> user <> " dbname=" <> dbName
         (h, p) = case break (== ':') (reverse at) of
           (trop, _ : tsoh) | [ (n, "") ] <- reads (reverse trop) -> (reverse tsoh, n)
@@ -338,7 +343,15 @@ verb name rest = case name of
         , VideoDesk.vMovies = cLibrary c
         , VideoDesk.vTv = cTvLibrary c
         , VideoDesk.vQuarantine = quarantine
-        , VideoDesk.vAssign = (\_ file movie -> staged (\cfg st -> tmdb >>= \raw -> assignMovie cfg st raw file movie)) <$> key
+        , VideoDesk.vTmdb =
+            ( \_ ->
+                VideoDesk.Asking $ \work -> do
+                  out <- newIORef Nothing
+                  staged (\cfg st -> tmdb >>= \raw -> work cfg st raw >>= writeIORef out . Just)
+                  readIORef out >>= maybe (ioError (userError "the renamer's store gave no answer")) pure
+            )
+              <$> key
+        , VideoDesk.vFfmpeg = ffmpeg
         }
   "status" -> withStore True (status putStrLn) >> putStrLn "=== backups ===" >> backup >>= maybe (putStrLn "  (FILEBORT_BACKUP_DIR is not set)") (backupList (putStrLn . ("  " <>)))
   "backup" -> backup >>= \case
@@ -362,6 +375,17 @@ verb name rest = case name of
   "movie-assign" -> case mapM readNat (filter (not . ("--" `isPrefixOf`)) rest) of
     Just [ file, movie ] -> staged (\c s -> tmdb >>= \raw -> assignMovie c s raw file movie)
     _ -> failed "usage: filebort movie-assign FILE_ID TMDB_ID, both numbers"
+  -- Say by hand which episode a file is: what an NFO beside the file
+  -- was written to do. EPISODES is one number, or several with commas
+  -- for a file that holds more than one.
+  "tv-assign" -> case filter (not . ("--" `isPrefixOf`)) rest of
+    [ file, ident, season, eps ]
+      | Just [ f, i ] <- mapM readNat [ file, ident ]
+      , Just se <- readNat season
+      , Just es <- mapM readNat (words (map (\c -> if c == ',' then ' ' else c) eps))
+      , not (null es) ->
+          staged (\c s -> tmdb >>= \raw -> assignEpisode c s raw f i se es >>= either (const exitFailure) pure)
+    _ -> failed "usage: filebort tv-assign FILE_ID TMDB_SHOW_ID SEASON EPISODE[,EPISODE], all numbers"
   "tv-reconcile" -> staged reconcileEpisodes
   "tv-probe" -> staged probeEpisodes
   "tv-resolve" -> staged (\c s -> tmdb >>= resolveEpisodes False c s)

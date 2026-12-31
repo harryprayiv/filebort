@@ -281,6 +281,7 @@ module Nixtune.Catalog.Api
   , Problem (..)
   , parseHead
   , respond
+  , keepable
   , maxBody
   , maxPaths
   , maxPage
@@ -411,7 +412,15 @@ parseHead raw = case B.lines raw of
 
 -- | A whole response: status, a content type, a body.
 respond :: Int -> ByteString -> ByteString -> ByteString
-respond code kind body =
+respond = replying "no-store"
+
+-- | A 200 a browser may keep for so many seconds: a picture that will
+-- be the same when it is asked for again.
+keepable :: Int -> ByteString -> ByteString -> ByteString
+keepable seconds = replying ("private, max-age=" <> B.pack (show seconds)) 200
+
+replying :: ByteString -> Int -> ByteString -> ByteString -> ByteString
+replying caching code kind body =
   B.concat
     [ "HTTP/1.1 "
     , B.pack (show code)
@@ -421,7 +430,9 @@ respond code kind body =
     , kind
     , "\r\nContent-Length: "
     , B.pack (show (B.length body))
-    , "\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n"
+    , "\r\nCache-Control: "
+    , caching
+    , "\r\nConnection: close\r\n\r\n"
     , body
     ]
   where
