@@ -377,7 +377,7 @@ newStatus s db = do
         [ [ Just v ] ] -> fst <$> B.readInteger v
         _ -> Nothing
   let waiting = const (unheard s) <$> extractorPath s
-  (\held -> Status (statusFile s) held waiting) <$> newMVar (Report [] [] [] [] [] 0 finished 0)
+  (\held -> Status (statusFile s) held waiting) <$> newMVar (Report [] [] [] [] [] [] 0 finished 0)
 
 -- | Change what is reported and write the file.
 publish :: Status -> (Report -> Report) -> IO ()
@@ -434,7 +434,20 @@ recount st db = forM_ (sPath st) $ \_ -> do
   let worked = case done of
         [ r ] -> [ (name, fromInteger n) | (name, Just v) <- zip Report.jobs r, Just (n, _) <- [ B.readInteger v ] ]
         _ -> []
-  publish st (\r -> r { files = pairs byStage, sound = pairs bySound <> still, wanted = pairs byState, checked = byVerdict, work = worked })
+  -- The new music last put into the library, by the folder it went to.
+  -- shelved_as is a file's path in the library; a lot is named by the
+  -- last two directories above the file (artist and album, as Name
+  -- makes them), by one where there is only one, and by the file's
+  -- name without its ending where there is none.
+  lately <-
+    rows
+      db
+      ("select lot, floor(extract(epoch from max(at)))::bigint from\
+       \ (select at, coalesce(substring(shelved_as from '([^/]+/[^/]+)/[^/]*$'), substring(shelved_as from '([^/]+)/[^/]*$'),\
+       \ regexp_replace(shelved_as, '[.][^./]*$', '')) as lot from shelved where state = 'shelved' and shelved_as is not null) put\
+       \ where lot <> '' group by lot order by 2 desc, 1 limit " <> int Report.recentKept)
+  let latest = [ (k, n) | [ Just k, Just v ] <- lately, Just (n, _) <- [ B.readInteger v ] ]
+  publish st (\r -> r { files = pairs byStage, sound = pairs bySound <> still, wanted = pairs byState, checked = byVerdict, work = worked, recent = latest })
 
 -- | A whole pass has finished. The time is written to the database as
 -- well as to the file.

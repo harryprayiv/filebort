@@ -301,6 +301,43 @@ rule VideoCounts {
     -- NOT TRIED on blade or in Grafana.
 }
 
+rule VideoRecentlyNamed {
+    -- Asked for by the owner 2026-12-31 10:36: "a small widget in there
+    -- to show the recent titles named in the movies, tv, and music".
+    -- A count cannot say which titles. The file is the one thing every
+    -- reader may see (the database admits only the renamer's account),
+    -- so the titles go into it.
+    when: VideoCounts writes /run/filebort-video/video.prom
+    ensures: after the counts the file has filebort_video_recent{kind=K, title=T} for the ten titles
+             last matched to a file, K "movie" and K "tv" ten each; the value is when, in seconds
+             since 1970 (associations.associated_at, episode_associations.associated_at)
+    ensures: a movie's T is its title and its year, "Heat (1995)"; with no year, the title
+    ensures: for TV a T is one season of one show and how many of its episodes have files,
+             "Severance S02 (2 episodes)", at the time its newest episode was matched; a season
+             that arrives whole is one line
+    ensures: a file whose stage is missing names nothing
+    ensures: no T is written twice for one K (two TMDB entries of one title and year are one
+             line, at the newer time), and none is empty
+    ensures: a backslash, a double quote and a line feed in T are written as the text format says;
+             any other control character is a space
+    -- Why the last two: the node exporter's textfile collector refuses a
+    -- whole file for one line it cannot read or one set of labels given
+    -- twice, and every count would go with it.
+    -- A title that leaves the ten is no longer in the file, and its
+    -- series ends in Prometheus five minutes later. Ten at a time is the
+    -- most series this adds for a kind.
+    -- The lines are made by the music half's Report.recentLines, for
+    -- both halves.
+    -- Tried 2026-12-31 in the workspace, PostgreSQL 16, tables made by
+    -- `filebort db-init`, rows put in by hand, the real `filebort
+    -- metrics`: five movie files gave three lines (one for two files
+    -- named "Heat (1995)" under two TMDB ids, one missing file left
+    -- out, a quoted title escaped), three episode files gave "Severance
+    -- S02 (2 episodes)" and a show with accented letters. A real node
+    -- exporter read the file with node_textfile_scrape_error 0.
+    -- 419 examples pass, no warnings with GHC 9.4.7. NOT TRIED on blade.
+}
+
 rule VideoUnitWrites {
     -- 2026-12-28, from the first real run under the unit on blade.
     when: services.filebort.video is enabled

@@ -29,6 +29,9 @@ import Data.Time.Format (defaultTimeLocale, formatTime)
 import Filebort.Plan (listed, tryIO)
 import Filebort.Database (Store, atomically, command, int, lead, query, s, txt)
 import Data.Text qualified as T
+import Data.Text.Encoding (decodeUtf8With)
+import Data.Text.Encoding.Error (lenientDecode)
+import Nixtune.Catalog.Report (recentKept, recentLines)
 import Nixtune.Catalog.Child (capture)
 import System.Directory (createDirectoryIfMissing, doesFileExist, getModificationTime, removeFile, renameFile)
 
@@ -68,6 +71,15 @@ status say store = forM_ sections $ \(title, counts) -> do
 -- exporter's textfile collector: every count as a series, the time
 -- this was written, and when given, when the last run ended, how long
 -- it took in seconds and whether it was a dry run.
+--
+-- After the counts, the titles last named, as
+-- filebort_video_recent{kind,title}: its value is when the title was
+-- last matched to a file, in seconds since 1970. kind="movie" is a
+-- film and its year. kind="tv" is a season of a show and how many of
+-- its episodes have files, so that a season that arrives whole is one
+-- line and not ten. A file that is no longer where it was (stage
+-- "missing") names nothing. The music half's Report.recentLines writes
+-- the lines for both halves.
 metrics :: Store -> Maybe (Integer, Integer, Bool) -> IO String
 metrics store run = do
   now <- floor . utcTimeToPOSIXSeconds <$> getCurrentTime
@@ -81,8 +93,16 @@ metrics store run = do
           , "filebort_video_last_run_seconds " <> show seconds
           , "filebort_video_last_run_dry " <> (if dry then "1" else "0")
           ]
-  pure (unlines (counted <> ran <> [ "filebort_video_written_timestamp_seconds " <> show (now :: Integer) ]))
+  named <- forM lately $ \(kind, sql) -> do
+    found <- query store [] (sql <> " LIMIT " <> B.pack (show recentKept))
+    pure (recentLines ("filebort_video_recent{kind=\"" <> kind <> "\",") [ (title, at) | [ Just title, Just v ] <- found, Just (at, _) <- [ B.readInteger v ] ])
+  let recent = map (T.unpack . decodeUtf8With lenientDecode) (concat named)
+  pure (unlines (counted <> recent <> ran <> [ "filebort_video_written_timestamp_seconds " <> show (now :: Integer) ]))
   where
+    lately =
+      [ ("movie", "SELECT m.title || COALESCE(' (' || m.year::text || ')', ''), floor(extract(epoch FROM max(a.associated_at)))::bigint::text FROM associations a JOIN movies m ON m.tmdb_id = a.tmdb_id JOIN files f ON f.file_id = a.file_id WHERE f.stage <> 'missing' GROUP BY m.tmdb_id, m.title, m.year ORDER BY max(a.associated_at) DESC, m.tmdb_id")
+      , ("tv", "SELECT w.name || ' S' || lpad(e.season::text, 2, '0') || ' (' || count(DISTINCT e.episode)::text || CASE WHEN count(DISTINCT e.episode) = 1 THEN ' episode)' ELSE ' episodes)' END, floor(extract(epoch FROM max(e.associated_at)))::bigint::text FROM episode_associations e JOIN shows w ON w.tmdb_show_id = e.tmdb_show_id JOIN files f ON f.file_id = e.file_id WHERE f.stage <> 'missing' GROUP BY w.tmdb_show_id, w.name, e.season ORDER BY max(e.associated_at) DESC, w.tmdb_show_id, e.season")
+      ]
     files stage = ("filebort_video_files", "stage=\"" <> stage <> "\"")
     movies what = ("filebort_video_movies", "what=\"" <> what <> "\"")
     tv what = ("filebort_video_tv", "what=\"" <> what <> "\"")

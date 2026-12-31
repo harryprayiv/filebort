@@ -1,6 +1,6 @@
 # filebort handoff
 
-Written 2026-12-27, last changed 23:20 on 2026-12-29. The spec is `.inference/filebort.allium`; its DIRECTION section holds the same decisions and plan as this file, and the two must be changed together. The music half has a spec of its own, `.inference/filebort-music.allium`, which is nixtune's catalog spec carried over.
+Written 2026-12-27, last changed 12:00 on 2026-12-31. The spec is `.inference/filebort.allium`; its DIRECTION section holds the same decisions and plan as this file, and the two must be changed together. The music half has a spec of its own, `.inference/filebort-music.allium`, which is nixtune's catalog spec carried over.
 
 ## What filebort is
 
@@ -297,6 +297,8 @@ Also seen: `[subs]` passes over eight buffer folders that are gone; `[move]` wil
 Not tried: the music side with fpcalc, AcoustID, MusicBrainz or Essentia; the music api over HTTP; parity; any unit started; the real TMDB, subdl, fanart.tv (`filebort keys` asks all three); probing and matching a real download (section D, when one is waiting); a whole dry run (section E); a move across two file systems; the systemd unit and the root wrapper; the NAS; blade.
 
 Changed at 12:20: `backup` counts, lists and prunes only dumps named for its own database (`NAME-YYYYmmdd-HHMMSS.dump`), so a folder shared with uniDork's dumps loses none of them. Found while writing the procedure below: uniDork's dev shell exports `UNIDORK_BACKUP_DIR`.
+
+10:36 on 2026-12-31. Harry asked for the dashboard to show the titles last named in movies, TV and music, and for the catalog, the renamer and nixtune's index to read as one page. Built in the workspace from `main` at `861ee18`, sent as seven whole files counting this one, not yet applied or run on blade as far as is known: `src/Nixtune/Catalog/Report.hs` (`recent`, `recentKept`, `label`, `recentLines`), `src/Nixtune/Catalog/Catalog.hs` (`recount` reads the ten newest lots from `shelved`), `src/Filebort/Upkeep.hs` (`metrics` writes the ten newest movies and the ten newest seasons), `test/ReportSpec.hs` (six new examples), and the two specs (`VideoRecentlyNamed` in `filebort.allium`, `StatusRecentlyShelved` in `filebort-music.allium`). The new series are `filebort_video_recent{kind="movie"|"tv",title}` and `nixtune_catalog_recent{title}`, each with the time in seconds as its value. Tried: `filebort db-init` and `filebort metrics` against PostgreSQL 16 with rows put in by hand; a real node exporter read the file with no scrape error; the music query was run in psql against the real schema; 419 examples pass and a forced full recompile with GHC 9.4.7 has no warnings. Not tried: the catalog's own status file with the new lines in it, and anything on blade. The dashboard that reads the series is `hosts/blade-dashboards.nix` in neoblade-config, sent in the same reply; its tables were evaluated and not seen drawn. Offered and not built: the catalog asking the index to walk the library after it shelves new music. Today the index learns of new music at its daily walk or when a room's page asks, and the dashboard's "Newest music indexed" shows the gap.
 
 ## Step 0: test it on winsmuth
 

@@ -20,6 +20,9 @@ module Nixtune.Catalog.Report
   , sounds
   , wants
   , jobs
+  , recentKept
+  , label
+  , recentLines
   , render
   , write
   ) where
@@ -46,6 +49,10 @@ import System.Directory (renameFile)
 --             many of each MusicBrainz has been asked about; how many
 --             suspects are suspect by their sound and how many only by
 --             their length; and what became of new music (Shelve)
+--   recent    the new music last put into the library, newest first:
+--             what each lot is called there (the folder it went to)
+--             and when its last file went in, in seconds since 1970.
+--             At most `recentKept` of them, and no name twice
 --   pace      the percent of the machine the catalog may use now; 0
 --             while it rests (outside its hours, or the machine is in
 --             use and its steady share is 0)
@@ -60,6 +67,7 @@ data Report = Report
   , wanted :: ![(ByteString, Int)]
   , checked :: ![(ByteString, Int)]
   , work :: ![(ByteString, Int)]
+  , recent :: ![(ByteString, Integer)]
   , pace :: !Int
   , lastPass :: !(Maybe Integer)
   , written :: !Integer
@@ -91,6 +99,39 @@ jobs =
   , "new_shelved", "new_duplicate", "new_held", "new_failed", "new_same_sound"
   ]
 
+-- | How many of the newest are named in the file. Each is a series of
+-- its own, and one that drops off the list ends, so this is kept small.
+recentKept :: Int
+recentKept = 10
+
+-- | A name as the value of a label. The text format gives a backslash,
+-- a double quote and a line feed a meaning inside a label's quotes, so
+-- each is written the way the format says. Any other control character
+-- becomes a space: a name is one line on a dashboard.
+label :: ByteString -> ByteString
+label = B.concatMap $ \c -> case c of
+  '\\' -> "\\\\"
+  '"' -> "\\\""
+  '\n' -> "\\n"
+  _ | c < ' ' -> " "
+    | otherwise -> B.singleton c
+
+-- | The newest names as series: one line each, its value the time in
+-- seconds since 1970. `series` is the name with any labels that come
+-- before the title, as in @filebort_video_recent{kind="movie",@ or
+-- @nixtune_catalog_recent{@. A name is written once, at its first
+-- (newest) time: two lines with the same labels make the textfile
+-- collector refuse the whole file, and every other number with it. An
+-- empty name is left out for the same reason, and no more than
+-- `recentKept` are written.
+recentLines :: ByteString -> [(ByteString, Integer)] -> [ByteString]
+recentLines series = go [] . take recentKept . filter (not . B.null . fst)
+  where
+    go _ [] = []
+    go seen ((name, at) : rest)
+      | name `elem` seen = go seen rest
+      | otherwise = (series <> "title=\"" <> label name <> "\"} " <> B.pack (show at)) : go (name : seen) rest
+
 -- | The report as Prometheus text. Every stage and every state is
 -- always there, with 0 for one that has no rows, so a series does not
 -- vanish from a graph when its count reaches nothing.
@@ -117,6 +158,10 @@ render r =
          , "# TYPE nixtune_catalog_work gauge"
          ]
       <> [ "nixtune_catalog_work{what=\"" <> s <> "\"} " <> count s (work r) | s <- jobs ]
+      <> [ "# HELP nixtune_catalog_recent New music last put into the library: the folder each lot went to, and when its last file went in, in seconds since 1970. The newest few."
+         , "# TYPE nixtune_catalog_recent gauge"
+         ]
+      <> recentLines "nixtune_catalog_recent{" (recent r)
       <> [ "# HELP nixtune_catalog_pace_percent The share of the machine the catalog may use now. 0 while it rests."
          , "# TYPE nixtune_catalog_pace_percent gauge"
          , "nixtune_catalog_pace_percent " <> number (toInteger (pace r))

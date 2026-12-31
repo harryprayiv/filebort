@@ -1657,6 +1657,42 @@ rule StatusWork {
     -- new_held 1).
 }
 
+rule StatusRecentlyShelved {
+    -- Asked for by the owner 2026-12-31 10:36: "a small widget in there
+    -- to show the recent titles named in the movies, tv, and music".
+    -- new_shelved says how many; this says which.
+    when: Status counts again (recount)
+    ensures: the status file has nixtune_catalog_recent{title=T} for the ten lots of new music last
+             put into the library; the value is when the lot's newest file went in, in seconds
+             since 1970 (shelved.at, state shelved)
+    ensures: a lot is the files that went to one folder, and T is the last two directories above
+             the file in shelved_as (artist and album, as Name makes them), "Sun Ra/Lanquidity";
+             with one directory above the file, that one; with none, the file's name without
+             its ending
+    ensures: a duplicate, a held file and a failed one name nothing
+    ensures: no T is written twice and none is empty; a backslash, a double quote and a line
+             feed in T are written as the text format says, any other control character is a
+             space
+    ensures: with nothing shelved there is no line, and the series' HELP and TYPE are still there
+    -- Why no T twice: the textfile collector refuses the whole file for
+    -- one set of labels given twice, and every count would go with it.
+    -- A lot that leaves the ten is no longer in the file and its series
+    -- ends in Prometheus five minutes later.
+    -- Report.recentLines makes the lines; the movie and TV half uses it
+    -- too (filebort.allium, VideoRecentlyNamed).
+    -- What reads it: a dashboard's "recently named" table. A player's
+    -- index can also be held against max(nixtune_catalog_recent): music
+    -- shelved after the index's database last changed is music the
+    -- rooms cannot see yet.
+    -- Tried 2026-12-31 in the workspace: the query against PostgreSQL
+    -- 16 with seven rows by hand gave "Sun Ra/Lanquidity", "Alice
+    -- Coltrane/Journey in Satchidananda" (two files, one line, the later
+    -- time), "Loose" and "single file", and left out a duplicate and a
+    -- held file. Six new examples in ReportSpec; 419 examples pass, no
+    -- warnings with GHC 9.4.7. The catalog itself was not run, so the
+    -- file with these lines in it has not been seen. NOT TRIED on blade.
+}
+
 -- ---------------------------------------------------------------------
 -- Tidying the library (added 2026-12-24)
 --
