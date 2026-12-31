@@ -38,6 +38,7 @@ library
     Filebort.Library
     Filebort.Subdl
     Filebort.Upkeep
+    Filebort.VideoDesk
     Filebort.Versions
     Filebort.Format
     Filebort.LocalSubs
@@ -53,12 +54,14 @@ library
     Nixtune.Catalog.Catalog
     Nixtune.Catalog.Child
     Nixtune.Catalog.Crc
+    Nixtune.Catalog.Desk
     Nixtune.Catalog.Flac
     Nixtune.Catalog.Hear
     Nixtune.Catalog.Identify
     Nixtune.Catalog.Json
     Nixtune.Catalog.Levels
     Nixtune.Catalog.Machine
+    Nixtune.Catalog.Marks
     Nixtune.Catalog.Name
     Nixtune.Catalog.Pace
     Nixtune.Catalog.Print
@@ -70,6 +73,7 @@ library
     Nixtune.Catalog.Settings
     Nixtune.Catalog.Shelve
     Nixtune.Catalog.Sound
+    Nixtune.Catalog.TagEdit
     Nixtune.Catalog.Tidy
     Nixtune.Catalog.Verdict
     Nixtune.Catalog.Verify
@@ -122,6 +126,7 @@ test-suite filebort-tests
     AnalyseSpec
     ApiSpec
     AskSpec
+    DeskSpec
     EpisodeSpec
     FlacSpec
     IdentifySpec

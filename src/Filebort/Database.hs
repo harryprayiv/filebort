@@ -14,6 +14,7 @@
 -- parameters to prepared statements; this is that, through psql.
 module Filebort.Database
   ( Store
+  , dbOf
   , open
   , close
   , initSchema
@@ -80,6 +81,12 @@ import Nixtune.Catalog.Psql (Db)
 import Nixtune.Catalog.Psql qualified as Psql
 
 newtype Store = Store Db
+
+-- | The session itself, for what keeps its statements elsewhere and
+-- copies its values in its own way: the desk's marks (Marks), which
+-- are the music half's code over this database.
+dbOf :: Store -> Db
+dbOf (Store db) = db
 
 open :: FilePath -> String -> IO Store
 open psql target = do

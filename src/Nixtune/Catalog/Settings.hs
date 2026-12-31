@@ -68,6 +68,16 @@ data Settings = Settings
   -- ^ remove a file from the renamed directory once the library holds
   -- the same bytes
   , once :: !Bool
+  , kid3Path :: !(Maybe FilePath)
+  -- ^ kid3-cli, which the desk edits tags with (TagEdit). Without it
+  -- the desk keeps marks and does not edit.
+  , quarantineDir :: !(Maybe FilePath)
+  -- ^ where the desk puts a file a person has had taken out of the
+  -- library. Without it, a hidden folder at the top of the file's own
+  -- root (Desk.quarantineOf).
+  , keepNames :: !Bool
+  -- ^ the desk leaves a file where it is after an edit, even when its
+  -- new tags name another place
   }
   deriving stock (Eq, Show)
 
@@ -95,6 +105,8 @@ data Command
   | Tidy !Settings
   | Untidy !Settings
   | Relist !Settings
+  | Desk !Settings
+  | Marked !Settings
   deriving stock (Eq, Show)
 
 defaults :: Settings
@@ -133,6 +145,9 @@ defaults =
     , stripMark = Nothing
     , playlistDir = Nothing
     , once = False
+    , kid3Path = Nothing
+    , quarantineDir = Nothing
+    , keepNames = False
     }
 
 usage :: String
@@ -142,6 +157,8 @@ usage =
     , "filebort music plan --root DIR [--root DIR ...]            say what this machine is and how it would be used"
     , "filebort music status [--database URI]                     count the files at each stage"
     , "filebort music api [--listen HOST:PORT] [--database URI]   answer a player's page over HTTP"
+    , "filebort music desk --root DIR [--listen HOST:PORT] [--kid3 PATH] [--quarantine DIR] [--keep-names]   keep a person's marks, edit tags and take files out of the library, over HTTP"
+    , "filebort music marks [--limit N] [--database URI]          list what has been marked wrong and not yet dealt with"
     , "filebort music sound FILE --extractor PATH [--ffmpeg PATH]  analyse one file and say what was found; writes nothing"
     , "filebort music check FILE --fpcalc PATH [--contact C] [--acoustid-key-file PATH]  say whether one file is believably what its tags say; writes nothing"
     , "filebort music album FILE --contact C                       ask MusicBrainz how many tracks one file's album had when first released, and say whether the file is one of them; writes nothing"
@@ -191,6 +208,9 @@ usage =
     , "  --status-file PATH    keep a file of counts there, in Prometheus's text format; name it *.prom"
     , "  --listen HOST:PORT    where `api` listens (127.0.0.1:8611); an IPv6 address goes in brackets"
     , "  --once                one pass and stop"
+    , "  --kid3 PATH           kid3-cli, for `desk` to edit tags with; without it the desk keeps marks and edits nothing"
+    , "  --quarantine DIR      where `desk` puts files taken out of the library (a folder named .filebort-quarantine at the top of each root)"
+    , "  --keep-names          `desk` leaves a file where it is after an edit, even when its new tags name another place"
     , "  --psql, --ffprobe, --ffmpeg PATH"
     ]
 
@@ -210,6 +230,11 @@ parse = \case
     if null (roots s) then Left "plan needs at least one --root" else Right (Plan (roots s))
   ("status" : rest) -> Status <$> settings defaults rest
   ("api" : rest) -> Api <$> settings defaults rest
+  ("desk" : rest) -> do
+    -- A port of its own by default, beside the api's.
+    s <- settings defaults { listenOn = ("127.0.0.1", 8612) } rest
+    if null (roots s) then Left "desk needs at least one --root, the library it works on" else Right (Desk s)
+  ("marks" : rest) -> Marked <$> settings defaults rest
   ("sound" : file : rest) | take 2 file /= "--" -> do
     s <- settings defaults rest
     case extractorPath s of
@@ -262,6 +287,7 @@ settings :: Settings -> [String] -> Either String Settings
 settings s = \case
   [] -> Right s { roots = reverse (roots s) }
   ("--once" : r) -> settings s { once = True } r
+  ("--keep-names" : r) -> settings s { keepNames = True } r
   ("--dry-run" : r) -> settings s { dryRun = True } r
   ("--apply" : r) -> settings s { applyIt = True } r
   ("--all" : r) -> settings s { everything = True } r
@@ -310,6 +336,8 @@ one s flag v =
         "--log" -> if take 1 v == "/" then Right s { logFile = Just v } else Left "--log takes an absolute path"
         "--playlists" -> if take 1 v == "/" then Right s { playlistDir = Just v } else Left "--playlists takes an absolute path"
         "--limit" -> (\n -> s { listed = n }) <$> number flag v 1 1000000
+        "--kid3" -> Right s { kid3Path = Just v }
+        "--quarantine" -> if take 1 v == "/" then Right s { quarantineDir = Just v } else Left "--quarantine takes an absolute path"
         "--psql" -> Right s { psqlPath = v }
         "--ffprobe" -> Right s { ffprobePath = v }
         "--ffmpeg" -> Right s { ffmpegPath = v }

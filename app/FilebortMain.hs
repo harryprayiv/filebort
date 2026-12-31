@@ -27,9 +27,11 @@ import Filebort.Database qualified as Store
 import Filebort.Subdl (fetchMissing, fixSubs)
 import Filebort.Tmdb (Raw, apiFrom, live)
 import Filebort.Upkeep
+import Filebort.VideoDesk qualified as VideoDesk
 import GHC.IO.Encoding (setFileSystemEncoding, setLocaleEncoding, utf8)
 import Nixtune.Catalog.Api qualified as Api
 import Nixtune.Catalog.Catalog qualified as Catalog
+import Nixtune.Catalog.Desk qualified as Desk
 import Nixtune.Catalog.Machine (describe, survey)
 import Nixtune.Catalog.Settings (Command (..))
 import Nixtune.Catalog.Settings qualified as Settings
@@ -81,6 +83,9 @@ usage =
     , "                              beside the name it was given; nothing is written"
     , "    keys                      is each key there, and does its service accept it; no key is printed"
     , "    pending                   the movie files resolve could not place, with what TMDB offered"
+    , "    desk                      answer a page over HTTP, for ever: the library to look at, marks, a movie assigned"
+    , "                              by hand, a file taken out. FILEBORT_DESK_LISTEN (127.0.0.1:8613) is where;"
+    , "                              FILEBORT_PATH_QUARANTINE is where a file taken out is held, on the library's file system"
     , "    status                    counts of files by stage, movies, shows, caches, and the backups"
     , "    metrics [--write]         the same counts in Prometheus's text format; --write puts them in FILEBORT_STATUS_FILE,"
     , "                              which every run of movies, tv or all also does when it ends"
@@ -309,6 +314,32 @@ verb name rest = case name of
   "check-names" -> staged (\c st -> checkNames c st (fromMaybe 20 (listToMaybe [ k | f <- rest, Just v <- [ dropPrefix "--show=" f ], Just k <- [ readNat v ] ])))
   "keys" -> keys
   "pending" -> withStore True (pending putStrLn)
+  -- The desk: a door for a page to look at the library, mark what is
+  -- wrong in it, assign a movie by hand and take a file out
+  -- (Filebort.VideoDesk). It runs until it is stopped.
+  "desk" -> do
+    c <- config
+    at <- envOr "FILEBORT_DESK_LISTEN" "127.0.0.1:8613"
+    quarantine <- fmap strip <$> lookupEnv "FILEBORT_PATH_QUARANTINE"
+    key <- lookupEnv "FILEBORT_TOKEN_TMDB"
+    host <- envOr "FILEBORT_DB_HOST" "localhost"
+    port <- envOr "FILEBORT_DB_PORT" "5434"
+    user <- envOr "FILEBORT_DB_USER" "postgres"
+    dbName <- envOr "FILEBORT_DB_NAME" "filebort"
+    psql <- envOr "FILEBORT_PSQL" "psql"
+    let target = "host=" <> host <> " port=" <> port <> " user=" <> user <> " dbname=" <> dbName
+        (h, p) = case break (== ':') (reverse at) of
+          (trop, _ : tsoh) | [ (n, "") ] <- reads (reverse trop) -> (reverse tsoh, n)
+          _ -> ("127.0.0.1", 8613)
+    VideoDesk.desk
+      VideoDesk.VideoDesk
+        { VideoDesk.vListen = (h, p)
+        , VideoDesk.vOpen = Store.dbOf <$> Store.open psql target
+        , VideoDesk.vMovies = cLibrary c
+        , VideoDesk.vTv = cTvLibrary c
+        , VideoDesk.vQuarantine = quarantine
+        , VideoDesk.vAssign = (\_ file movie -> staged (\cfg st -> tmdb >>= \raw -> assignMovie cfg st raw file movie)) <$> key
+        }
   "status" -> withStore True (status putStrLn) >> putStrLn "=== backups ===" >> backup >>= maybe (putStrLn "  (FILEBORT_BACKUP_DIR is not set)") (backupList (putStrLn . ("  " <>)))
   "backup" -> backup >>= \case
     Nothing -> failed "FILEBORT_BACKUP_DIR is not set"
@@ -469,6 +500,8 @@ music args = do
     Right (Tidy s) -> Catalog.tidy s
     Right (Untidy s) -> Catalog.untidy s
     Right (Relist s) -> Catalog.relist s
+    Right (Desk s) -> Desk.desk s
+    Right (Marked s) -> Desk.marks s
 
 main :: IO ()
 main = do

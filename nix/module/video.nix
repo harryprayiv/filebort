@@ -245,6 +245,41 @@ in
       description = "What `filebort ...` on the PATH runs for the movie and TV verbs. Set by this module; nix/module/filebort.nix reads it.";
     };
 
+    desk = {
+      enable = mkEnableOption ''
+        filebort-video-desk, a door for a page to look at the movie and
+        TV library, mark what is wrong in it, assign a movie by hand and
+        have a file taken out to a quarantine folder
+        (.inference/filebort-desk.allium)
+      '';
+      address = mkOption {
+        type = types.str;
+        default = "127.0.0.1";
+        description = ''
+          The address the desk listens on. Nobody signs in to it, so
+          the default is this machine only, where
+          services.filebort.desk's page passes requests on to it.
+        '';
+      };
+      port = mkOption {
+        type = types.port;
+        default = 8613;
+        description = "The port the desk listens on.";
+      };
+      quarantine = mkOption {
+        type = types.nullOr types.str;
+        default = null;
+        example = "/srv/video/.quarantine";
+        description = ''
+          Where a movie or an episode taken out of the library is held.
+          It must be on the same file system as the libraries, since a
+          file is moved there by a rename and never copied, inside
+          `writablePaths`, and somewhere Kodi does not read. With null
+          the desk keeps marks and takes nothing out.
+        '';
+      };
+    };
+
     user = mkOption {
       type = types.str;
       default = "filebort";
@@ -562,6 +597,45 @@ in
         Nice = 10;
         IOSchedulingClass = "idle";
         TimeoutStartSec = "infinity";
+        NoNewPrivileges = true;
+        PrivateTmp = true;
+        ProtectSystem = "strict";
+        ProtectHome = "read-only";
+        ReadWritePaths = cfg.writablePaths;
+      };
+    };
+
+    systemd.services.filebort-video-desk = lib.mkIf cfg.desk.enable {
+      description = "filebort: the movie and TV library's desk (marks, manual matches, quarantine)";
+      wantedBy = [ "multi-user.target" ];
+      after = [
+        "network.target"
+        "postgresql.target"
+      ];
+      wants = [ "postgresql.target" ];
+      unitConfig.RequiresMountsFor = [
+        cfg.movies.library
+        cfg.tv.library
+      ];
+      environment =
+        environment
+        // {
+          FILEBORT_DESK_LISTEN = "${cfg.desk.address}:${toString cfg.desk.port}";
+        }
+        // lib.optionalAttrs (cfg.desk.quarantine != null) {
+          FILEBORT_PATH_QUARANTINE = cfg.desk.quarantine;
+        };
+      serviceConfig = {
+        # The tables are the renamer's to make. Before its first run
+        # there are none, and this makes them.
+        ExecStartPre = [ "${run} db-init" ];
+        ExecStart = "${run} desk";
+        Restart = "always";
+        RestartSec = 5;
+        User = cfg.user;
+        Group = cfg.group;
+        LoadCredential = credentials;
+        MemoryMax = "512M";
         NoNewPrivileges = true;
         PrivateTmp = true;
         ProtectSystem = "strict";

@@ -728,6 +728,60 @@ in
       };
     };
 
+    desk = {
+      enable = lib.mkEnableOption ''
+        filebort-music-desk, a second door beside the api for what a
+        person does to the library by hand: mark a thing as wrong, as a
+        favorite or with a label, change tags, and have a file taken out
+        to a quarantine folder (.inference/filebort-desk.allium). Unlike
+        the api it writes: to the database, and to the files under
+        `roots`
+      '';
+      address = lib.mkOption {
+        type = lib.types.str;
+        default = "127.0.0.1";
+        description = ''
+          The address the desk listens on. Nobody signs in to it, so
+          the default is this machine only, where
+          services.filebort.desk's page passes requests on to it.
+        '';
+      };
+      port = lib.mkOption {
+        type = lib.types.port;
+        default = 8612;
+        description = "The port the desk listens on.";
+      };
+      kid3 = lib.mkOption {
+        type = lib.types.nullOr lib.types.package;
+        default = pkgs.kid3-cli;
+        defaultText = lib.literalExpression "pkgs.kid3-cli";
+        description = ''
+          The package whose bin/kid3-cli writes tags. With null the desk
+          keeps marks and takes files out, and edits no tags.
+        '';
+      };
+      keepNames = lib.mkOption {
+        type = lib.types.bool;
+        default = false;
+        description = ''
+          Leave a file's name alone when an edit changes the tags its
+          name is made from. By default the file is renamed to the place
+          its new tags name, as `filebort music tidy` would.
+        '';
+      };
+      quarantine = lib.mkOption {
+        type = lib.types.nullOr lib.types.str;
+        default = null;
+        example = "/srv/media/.quarantine/music";
+        description = ''
+          Where a file taken out of the library is held. With null it is
+          `.filebort-quarantine` at the top of the file's own root. A
+          folder given here must be on the same file system as the
+          roots, and somewhere no player reads.
+        '';
+      };
+    };
+
     shelving = {
       enable = lib.mkEnableOption ''
         putting new music into the library: naming each file in
@@ -918,6 +972,73 @@ in
         LockPersonality = true;
         RestrictNamespaces = true;
         MemoryMax = "256M";
+        RestrictAddressFamilies = [
+          "AF_UNIX"
+          "AF_INET"
+          "AF_INET6"
+        ];
+      };
+    };
+
+    systemd.services.filebort-music-desk = lib.mkIf cfg.desk.enable {
+      description = "filebort: the music library's desk (marks, tag edits, quarantine)";
+      wantedBy = [ "multi-user.target" ];
+      after = [ "network.target" ] ++ lib.optionals cfg.database.createLocally [ "postgresql.target" ];
+      wants = lib.optionals cfg.database.createLocally [ "postgresql.target" ];
+      unitConfig.RequiresMountsFor = cfg.roots;
+      serviceConfig = {
+        ExecStart = lib.escapeShellArgs (
+          [
+            (lib.getExe package)
+            "music"
+            "desk"
+            "--database"
+            cfg.database.url
+            "--listen"
+            "${if lib.hasInfix ":" cfg.desk.address then "[${cfg.desk.address}]" else cfg.desk.address}:${toString cfg.desk.port}"
+            "--psql"
+            "${pkgs.postgresql}/bin/psql"
+            "--ffprobe"
+            "${pkgs.ffmpeg-headless}/bin/ffprobe"
+            "--ffmpeg"
+            "${pkgs.ffmpeg-headless}/bin/ffmpeg"
+          ]
+          ++ lib.concatMap (r: [
+            "--root"
+            r
+          ]) cfg.roots
+          ++ lib.optionals (cfg.desk.kid3 != null) [
+            "--kid3"
+            "${cfg.desk.kid3}/bin/kid3-cli"
+          ]
+          ++ lib.optionals (cfg.desk.quarantine != null) [
+            "--quarantine"
+            cfg.desk.quarantine
+          ]
+          ++ lib.optional cfg.desk.keepNames "--keep-names"
+        );
+        EnvironmentFile = lib.mkIf (cfg.database.environmentFile != null) cfg.database.environmentFile;
+        Restart = "always";
+        RestartSec = 5;
+        User = "filebort-music";
+        Group = "filebort-music";
+        SupplementaryGroups = cfg.supplementaryGroups;
+        # kid3-cli is a Qt program. It needs no screen, and is told so.
+        Environment = [ "QT_QPA_PLATFORM=offscreen" ];
+        NoNewPrivileges = true;
+        ProtectSystem = "strict";
+        ProtectHome = "read-only";
+        PrivateTmp = true;
+        PrivateDevices = true;
+        ProtectKernelTunables = true;
+        ProtectControlGroups = true;
+        LockPersonality = true;
+        RestrictNamespaces = true;
+        MemoryMax = "1G";
+        # This is the one unit of the music half that writes to the
+        # library itself: a tag edit replaces a file, a rename and a
+        # quarantine move one.
+        ReadWritePaths = cfg.roots ++ lib.optional (cfg.desk.quarantine != null) cfg.desk.quarantine;
         RestrictAddressFamilies = [
           "AF_UNIX"
           "AF_INET"

@@ -3,6 +3,7 @@ module Main (main) where
 import AnalyseSpec qualified
 import ApiSpec qualified
 import AskSpec qualified
+import DeskSpec qualified
 import EpisodeSpec qualified
 import FlacSpec qualified
 import IdentifySpec qualified
@@ -58,3 +59,4 @@ main = hspec $ do
   SettingsSpec.spec
   LevelsSpec.spec
   AskSpec.spec
+  DeskSpec.spec

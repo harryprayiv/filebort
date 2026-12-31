@@ -725,6 +725,29 @@ wc -l /home/bismuth/shelve-old.txt /home/bismuth/shelve-new.txt
 
 `diff` should print nothing. Shelving stays in its dry run (`shelving.dryRun = true` in `hosts/blade.nix`) until that has been read.
 
+## The desk (2026-12-31)
+
+Harry asked for a way to flag media that is wrong as he comes across it, to favorite tracks, to edit tags as he did in iTunes with the database, the file and the file's name all following, and for one web app over both libraries that he can open on his Android TV, built on Deku. `.inference/filebort-desk.allium` is the spec for all of it and was written with the code. Read it before changing any of this.
+
+What exists:
+
+- `filebort music desk` (`src/Nixtune/Catalog/Desk.hs`), port 8612: marks, tag edits, quarantine and restore for music. The api stays read-only; this is a second process and port. Tag edits go through kid3-cli into a copy of the file, the copy is probed and must have the same audio id and read back every field as asked, and only then does it replace the file (`TagEdit.hs`). Then the catalog's row is stored and, unless `--keep-names`, the file is renamed by Tidy's own plan and log. `/v1/undo` puts a batch back.
+- `filebort desk` (`src/Filebort/VideoDesk.hs`), port 8613: marks, lists of movies, shows and episodes, the pending list with the resolver's offers, `movie-assign` over HTTP, posters by file id, quarantine and restore by rename only.
+- `src/Nixtune/Catalog/Marks.hs`: one `marks` table and one set of five endpoints, used over both databases. A music mark is on an audio id, a video mark on a file id, so a mark survives every rename.
+- The api gained three read-only things: `POST /v1/values`, and `audio` and `without` lines in `/v1/query`.
+- `packages/filebort-desk/`: the page. `Desk.Model` is the whole behaviour as a pure `update`; `Desk.Run` is the only module that performs a request; `Desk.View` only draws. `test/ModelSpec.purs` runs in the Nix build under node.
+- `nix/module/desk.nix`: `services.filebort.desk`. It turns on the two desk units and the api for whichever halves are enabled and serves the page with nginx on port 8610, passing `/music/`, `/video/` and `/catalog/` on. `allowFrom` is empty by default and nothing is opened.
+
+MPD indexes a folder whose name starts with a dot (tried with 0.23.14), so the music desk writes `.mpdignore` holding `*` at the top of the quarantine folder before it moves anything in, and moves nothing if it cannot. A player drops a file taken out at its next update.
+
+A file taken out of the video library has the stage `quarantined` in `files`. No stage reads that word. `filebort pending` and the status file's recent titles do not know it yet and can still list such a file.
+
+Tried in the workspace: the Haskell with GHC 9.4.7 (zero warnings, 451 examples), both desks against PostgreSQL 16 with real files and kid3-cli 3.9.5, the page in headless Chrome doing a batch genre edit with undo, marks, a quarantine and a restore, and the modules evaluated against nixos-unstable for both halves, each half alone and the desk off.
+
+Not tried: `nix build .#filebort-desk` itself, the units on a machine (nginx, sandboxes, the firewall rule), kid3 as nixpkgs builds it, `/v1/assign` against TMDB, an Android TV, a library of real size.
+
+Not built, in the order I would take them: the heart and the flag on nixtune's own page (the music desk's `/v1/mark` is what it would call, through the room's nginx as the api is); an episode assigned by hand (filebort has no `tv-assign` verb); editing a movie's NFO; a label written into a file's tags.
+
 ## Where things are
 
 - `README.md`, `LICENSE`: for someone who is not Harry.
@@ -732,9 +755,10 @@ wc -l /home/bismuth/shelve-old.txt /home/bismuth/shelve-new.txt
 - `app/FilebortMain.hs`: the verbs of both sides, the pipelines, the video settings.
 - `src/Filebort/`: movies and TV. `Stages` (probe, resolve, rename, sweep, move), `Library` (index, versions, nfo), `Subdl`, `Art`, `Upkeep` (pending, status, backup, repath), `Recheck` (check-names), `Keys` (keys), `Database` and `Tables` (uniDork's schema and statements), `Tmdb`, `Fetch` (curl, with keys kept off the command line), and the pure parts: `Release`, `Episode`, `Naming`, `Format`, `Resolve`, `Versions`, `Index`, `Nfo`, `Xml`, `VideoFacts`, `LocalSubs`, `Plan`.
 - `src/Nixtune/Catalog/`: music, 28 modules, a copy of nixtune's catalog under the names they have there. `Catalog` (the resident program and its stages), `Settings` (the flags), `Schema` (the tables), `Shelve`, `Name`, `Identify`, `Hear`, `Retag`, `Tidy` (putting new music away and naming it), `Verify`, `Ask`, `Print`, `Verdict` (checking a file's sound against its tags), `Analyse`, `Sound`, `Levels` (measuring), `Api` and `Report` (what a player and Prometheus read), `Machine`, `Pace` (how hard it works), and the tools: `Probe`, `Walk`, `Psql`, `Child`, `Json`, `Flac`, `Crc`, `Ascii`.
-- `test/`: 413 tests, 103 for movies and TV and 310 for music.
-- `nix/module/filebort.nix`: the one module. It imports `music.nix` (`services.filebort.music`) and `video.nix` (`services.filebort.video`), holds `services.filebort.package`, and puts the one `filebort` command on the PATH.
-- `.inference/filebort.allium`: the spec, the decisions, the plan, the test results. `.inference/filebort-music.allium`: the music half's spec.
+- `test/`: 451 examples. `DeskSpec.hs` is the desk's: marks, edit requests, tag edits' pure parts, and where a quarantined video is held.
+- `packages/filebort-desk/`: the desk's page (PureScript, Deku), with its own `default.nix`, `purs.nix`, `spago.yaml` and `spago.lock`.
+- `nix/module/filebort.nix`: the one module. It imports `music.nix` (`services.filebort.music`), `video.nix` (`services.filebort.video`) and `desk.nix` (`services.filebort.desk`), holds `services.filebort.package`, and puts the one `filebort` command on the PATH.
+- `.inference/filebort.allium`: the spec, the decisions, the plan, the test results. `.inference/filebort-music.allium`: the music half's spec. `.inference/filebort-desk.allium`: the desk's.
 - Outside the repository: `flake.nix` and `hosts/blade.nix` for neoblade-config, both held until the tests are done, and `keys-to-blade.sh`.
 
 ## Standing rules for whoever works on this next

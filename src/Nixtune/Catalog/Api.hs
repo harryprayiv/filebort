@@ -99,6 +99,16 @@
 --                                 alternatives. This is how a page asks
 --                                 about the tracks of its queue, and
 --                                 about the one that is playing
+--                       without   genre, artist or album: only files
+--                                 whose tag of that name says nothing.
+--                                 This is how a page lists the files a
+--                                 line of /v1/values with no value
+--                                 counted
+--                       audio     an audio id the file's sound must
+--                                 have; several are alternatives. This
+--                                 is how a page lists what has been
+--                                 marked (Marks), since a mark names a
+--                                 sound
 --                       every     1 for one row for each file, with no
 --                                 choosing between copies of one sound
 --                       who       a name that must be the file's
@@ -192,6 +202,19 @@
 --                     one decimal place, and the place on the wheel.
 --                     Both are absent for a recording not analysed.
 --
+--   POST /v1/values   What a tag says across the library, for a page
+--                     that shows the library as columns to choose
+--                     from without a player's MPD to ask. The body is
+--                     lines of a name, a tab and a value, as for
+--                     /v1/query: `of` is which tag, one of
+--                     `valueColumns` (genre, artist, album, year), and
+--                     `genre`, `artist`, `album`, `without` and `q` lines narrow
+--                     the files counted, as they do there. The reply
+--                     is one line for each value some file has: the
+--                     value and how many files have it, in the value's
+--                     order without case. Files with no value are one
+--                     line whose value is \N. At most `maxPage` lines.
+--
 -- Anything else is 404 or 405. A body over `maxBody` bytes, or with
 -- more than `maxPaths` lines, is 413: a page never asks for more than
 -- album mode orders at once.
@@ -248,6 +271,12 @@
 -- that takes more than `patience` seconds is dropped.
 module Nixtune.Catalog.Api
   ( answer
+  , serveOn
+  , plain
+  , tsv
+  , bodyLines
+  , valuesStatement
+  , valueColumns
   , Request (..)
   , Problem (..)
   , parseHead
@@ -408,30 +437,46 @@ respond code kind body =
 plain :: Int -> ByteString -> ByteString
 plain code = respond code "text/plain; charset=utf-8"
 
+-- | Rows as a reply: one line a row, in COPY's text format.
+tsv :: [[Maybe ByteString]] -> ByteString
+tsv = respond 200 "text/tab-separated-values; charset=utf-8" . B.unlines . map copyLine
+
+-- | A body's lines, each as its fields in COPY's text format, without
+-- the empty ones. A line is a name and its values.
+bodyLines :: ByteString -> [[Maybe ByteString]]
+bodyLines body = [ fields | line <- B.lines body, let l = B.dropWhileEnd (== '\r') line, not (B.null l), let fields = uncopyLine l ]
+
 say :: String -> IO ()
 say = hPutStrLn stderr
 
 -- | Listen and answer, for ever.
 answer :: Settings -> IO ()
-answer s = withSocketsDo $ do
-  let (host, port) = listenOn s
+answer s = do
+  held <- newMVar Nothing
+  serveOn "api" (listenOn s) (route s held)
+
+-- | The listening itself, for any door: every connection is one
+-- request, handed to `router` with its body, and closed. `name` is what
+-- the door is called in the journal. The desk's doors (Desk, VideoDesk)
+-- listen through this too.
+serveOn :: String -> (String, Int) -> (Request -> ByteString -> IO ByteString) -> IO ()
+serveOn name (host, port) router = withSocketsDo $ do
   addr <-
     getAddrInfo (Just defaultHints { addrFlags = [ AI_PASSIVE, AI_NUMERICSERV ], addrSocketType = Stream }) (Just host) (Just (show port)) >>= \case
       (a : _) -> pure a
       [] -> ioError (userError ("cannot listen on " <> host <> ": no such address"))
-  held <- newMVar Nothing
   bracket (openSocket addr) close $ \sock -> do
     setSocketOption sock ReuseAddr 1
     bind sock (addrAddress addr)
     listen sock 64
-    say ("api: answering on " <> host <> ":" <> show port)
+    say (name <> ": answering on " <> host <> ":" <> show port)
     forever $ do
       (conn, _) <- accept sock
-      void (forkFinally (void (timeout (patience * 1000000) (one s held conn))) (const (gracefulClose conn 2000)))
+      void (forkFinally (void (timeout (patience * 1000000) (one name router conn))) (const (gracefulClose conn 2000)))
 
 -- | One connection: read a request, answer it.
-one :: Settings -> MVar (Maybe Session) -> Socket -> IO ()
-one s held conn = do
+one :: String -> (Request -> ByteString -> IO ByteString) -> Socket -> IO ()
+one name router conn = do
   got <- readHead conn B.empty
   reply <- case got of
     Nothing -> pure (plain 400 "that was not an HTTP request\n")
@@ -441,11 +486,11 @@ one s held conn = do
       Right r -> do
         body <- readBody conn (bodyLength r) extra
         began <- getPOSIXTime
-        out <- route s held r body
+        out <- router r body
         took <- subtract began <$> getPOSIXTime
         -- A question that kept a page waiting is said in the journal,
         -- with what it was and how much it was asked about.
-        when (took >= 1) (say ("api: " <> B.unpack (target r) <> " took " <> showFFloat (Just 1) (realToFrac took :: Double) "" <> " s for " <> show (B.count '\n' body + 1) <> " lines asked"))
+        when (took >= 1) (say (name <> ": " <> B.unpack (target r) <> " took " <> showFFloat (Just 1) (realToFrac took :: Double) "" <> " s for " <> show (B.count '\n' body + 1) <> " lines asked"))
         pure out
   sendAll conn reply
 
@@ -509,6 +554,12 @@ route s held r body = case (target r, method r) of
   ("/v1/alike", _) -> pure (plain 405 "POST only\n")
   ("/v1/query", "POST") -> asking s held (queried (readQuery body)) (respond 200 "text/tab-separated-values; charset=utf-8" . B.unlines . map copyLine)
   ("/v1/query", _) -> pure (plain 405 "POST only\n")
+  ("/v1/values", "POST") -> case lookup "of" [ (k, v) | [ Just k, Just v ] <- bodyLines body ] >>= (`lookup` valueColumns) of
+    Nothing -> pure (plain 400 ("of takes one of: " <> B.unwords (map fst valueColumns) <> "\n"))
+    Just column -> asking s held (\se -> named (sDb se) q >> rows (sDb se) (valuesStatement column q)) tsv
+    where
+      q = readQuery body
+  ("/v1/values", _) -> pure (plain 405 "POST only\n")
   _ -> pure (plain 404 "no such thing here\n")
 
 -- | What the catalog knows of these paths. A file under two roots at
@@ -886,7 +937,8 @@ readQuery :: ByteString -> Query
 readQuery body =
   Query
     { wants =
-        [ (k, v) | (k, v) <- pairs, k `elem` [ "genre", "artist", "album", "who", "q", "file" ], not (B.null v) ]
+        [ (k, v) | (k, v) <- pairs, k `elem` [ "genre", "artist", "album", "who", "q", "file", "audio" ], not (B.null v) ]
+          <> [ ("without", v) | ("without", v) <- pairs, v `elem` [ "genre", "artist", "album" ] ]
           <> [ ("key", B.map toUpper v) | ("key", v) <- pairs, onWheel v ]
           <> take 1 [ ("like", v) | ("like", v) <- pairs, not (B.null v) ]
     , lossless = lookup "lossless" pairs == Just "1"
@@ -927,6 +979,50 @@ readQuery body =
 -- | In what a result can be asked to be like one file.
 likenesses :: [ByteString]
 likenesses = [ "key", "tempo", "genre", "timbre" ]
+
+-- | What /v1/values can list, and the SQL each name stands for over a
+-- file's tags (t). The artist is the album artist, or the artist of a
+-- file with none, as in a query.
+valueColumns :: [(ByteString, ByteString)]
+valueColumns =
+  [ ("genre", "nullif(t.genre, '')")
+  , ("artist", "nullif(coalesce(nullif(t.album_artist, ''), t.artist), '')")
+  , ("album", "nullif(t.album, '')")
+  , ("year", "nullif(left(coalesce(nullif(t.original_date, ''), t.date), 4), '')")
+  ]
+
+-- | Every value of one tag with how many files have it, among the
+-- files a query's genre, artist, album and q lines pass. The column is
+-- text from `valueColumns`; what the request sent is read from
+-- `wanted_of`, as a query's is.
+valuesStatement :: ByteString -> Query -> ByteString
+valuesStatement column q =
+  "select v, count(*) from (select "
+    <> column
+    <> " as v from tracks t join files f on f.path = t.path where f.stage = 'probed'"
+    <> narrowed "genre" "t.genre"
+    <> narrowed "artist" "coalesce(nullif(t.album_artist, ''), t.artist)"
+    <> narrowed "album" "t.album"
+    <> lacking q "genre" "t.genre"
+    <> lacking q "artist" "coalesce(nullif(t.album_artist, ''), t.artist)"
+    <> lacking q "album" "t.album"
+    <> ( if has "q" q
+           then " and exists (select 1 from wanted_of where kind = 'q' and position(lower(value) in lower(concat_ws(chr(1), t.title, t.artist, t.album_artist, t.album, t.genre, t.date))) > 0)"
+           else ""
+       )
+    <> ") found group by v order by lower(v) nulls first limit "
+    <> B.pack (show maxPage)
+  where
+    narrowed kind col
+      | has kind q = " and " <> col <> " in (select value from wanted_of where kind = '" <> kind <> "')"
+      | otherwise = ""
+
+-- | A `without` line: only files whose tag of that name says nothing.
+-- The name is one of three words of this file, never a client's text.
+lacking :: Query -> ByteString -> ByteString -> ByteString
+lacking q name column
+  | ("without", name) `elem` wants q = " and coalesce(" <> column <> ", '') = ''"
+  | otherwise = ""
 
 -- | What a result can be ordered by, and the SQL each name stands for,
 -- over the columns of `best` below. Text is ordered without case.
@@ -1035,6 +1131,7 @@ resultStatement table qid q =
        \ left join seed on true\
        \ where f.stage = 'probed'"
     <> narrowed "file" "f.rel"
+    <> narrowed "audio" "t.audio_id"
     <> narrowed "genre" "t.genre"
     <> narrowed "key" "s.camelot"
     <> maybe "" (\n -> " and s.bpm >= " <> B.pack (show n)) (fst (tempo q))
@@ -1043,6 +1140,9 @@ resultStatement table qid q =
     <> concatMap' alike (likeBy q)
     <> narrowed "artist" "coalesce(nullif(t.album_artist, ''), t.artist)"
     <> narrowed "album" "t.album"
+    <> lacking q "genre" "t.genre"
+    <> lacking q "artist" "coalesce(nullif(t.album_artist, ''), t.artist)"
+    <> lacking q "album" "t.album"
     <> ( if has "q" q
            then " and exists (select 1 from wanted_of where kind = 'q' and position(lower(value) in lower(concat_ws(chr(1), t.title, t.artist, t.album_artist, t.album, t.genre, t.date))) > 0)"
            else ""

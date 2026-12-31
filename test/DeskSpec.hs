@@ -1,0 +1,154 @@
+module DeskSpec (spec) where
+
+import Data.ByteString.Char8 qualified as B
+import Data.Either (isLeft)
+import Filebort.VideoDesk (heldPath, posterNames, sidecars, sortOf)
+import Nixtune.Catalog.Api (bodyLines)
+import Nixtune.Catalog.Desk (EditAsk (..), latest, quarantineOf, readEditAsk)
+import Nixtune.Catalog.Marks (Ask (..), Kind (..), maxSubjects, readAsk, reasons)
+import Nixtune.Catalog.Marks qualified as Marks
+import Nixtune.Catalog.TagEdit
+import Test.Hspec
+
+-- | A body as a page sends it: fields between tabs, a line each.
+body :: [[B.ByteString]] -> B.ByteString
+body = B.unlines . map (B.intercalate "\t")
+
+asked :: [[B.ByteString]] -> Either String Ask
+asked = readAsk . bodyLines . body
+
+edits :: [[B.ByteString]] -> Either String EditAsk
+edits = readEditAsk . bodyLines . body
+
+-- | What a request read as, or the test fails saying why it did not.
+having :: Either String a -> (a -> Expectation) -> Expectation
+having r check = either expectationFailure check r
+
+spec :: Spec
+spec = do
+  describe "a request about marks" $ do
+    it "reads a kind, a reason, a note, who, and every subject with what it is called" $ do
+      having (asked [ [ "kind", "wrong" ], [ "value", "bad_copy" ], [ "note", " cuts out " ], [ "by", "living room tv" ], [ "subject", "abc", "Loose/odd.ogg" ], [ "subject", "def" ] ]) $ \a -> do
+        aKind a `shouldBe` Just Wrong
+        aValue a `shouldBe` "bad_copy"
+        aNote a `shouldBe` "cuts out"
+        aBy a `shouldBe` "living room tv"
+        aSubjects a `shouldBe` [ ("abc", "Loose/odd.ogg"), ("def", "") ]
+    it "takes a tab and a line end inside a value as COPY writes them" $ do
+      having (asked [ [ "kind", "label" ], [ "value", "for\\tthe car" ], [ "subject", "abc", "a\\\\b" ] ]) $ \a -> do
+        aValue a `shouldBe` "for\tthe car"
+        aSubjects a `shouldBe` [ ("abc", "a\\b") ]
+    it "refuses a kind it does not know, a reason it does not know, and a favorite with a value" $ do
+      asked [ [ "kind", "hated" ], [ "subject", "x" ] ] `shouldSatisfy` isLeft
+      asked [ [ "kind", "wrong" ], [ "value", "ugly" ], [ "subject", "x" ] ] `shouldSatisfy` isLeft
+      asked [ [ "kind", "favorite" ], [ "value", "very" ], [ "subject", "x" ] ] `shouldSatisfy` isLeft
+    it "takes every reason, and a wrong with none" $ do
+      mapM_ (\r -> fmap aValue (asked [ [ "kind", "wrong" ], [ "value", r ], [ "subject", "x" ] ]) `shouldBe` Right r) reasons
+      fmap aValue (asked [ [ "kind", "wrong" ], [ "subject", "x" ] ]) `shouldBe` Right ""
+    it "refuses a note, a label or a name that is too long, and more subjects than a page selects" $ do
+      asked [ [ "kind", "wrong" ], [ "note", B.replicate 501 'n' ], [ "subject", "x" ] ] `shouldSatisfy` isLeft
+      asked [ [ "kind", "label" ], [ "value", B.replicate 61 'l' ], [ "subject", "x" ] ] `shouldSatisfy` isLeft
+      asked [ [ "kind", "favorite" ], [ "by", B.replicate 61 'b' ], [ "subject", "x" ] ] `shouldSatisfy` isLeft
+      asked ([ "kind", "favorite" ] : replicate (maxSubjects + 1) [ "subject", "x" ]) `shouldSatisfy` isLeft
+    it "reads marks named by number, and leaves out what is not a number above nothing" $
+      fmap aIds (asked [ [ "id", "7" ], [ "id", "0" ], [ "id", "-3" ], [ "id", "9x" ], [ "id", "12" ] ]) `shouldBe` Right [ 7, 12 ]
+    it "lets a mark be settled as fixed or dismissed and as nothing else" $ do
+      fmap aHow (asked [ [ "id", "1" ], [ "how", "dismissed" ] ]) `shouldBe` Right "dismissed"
+      asked [ [ "id", "1" ], [ "how", "quarantined" ] ] `shouldSatisfy` isLeft
+    it "keeps a window within bounds" $ do
+      having (asked [ [ "offset", "-5" ], [ "limit", "999999" ] ]) $ \a -> do
+        (aOffset a, aLimit a) `shouldBe` (0, maxSubjects)
+  describe "the marks part of a door" $ do
+    it "knows its five targets and no other" $ do
+      map (\t -> maybe False (const True) (Marks.route t [])) [ "/v1/mark", "/v1/unmark", "/v1/settle", "/v1/marks", "/v1/marked", "/v1/edit", "/" ]
+        `shouldBe` [ True, True, True, True, True, False, False ]
+    it "refuses a mark with no kind or no subject before the database is asked" $ do
+      let refused t ls = case Marks.route t (bodyLines (body ls)) of
+            Just (Left _) -> True
+            _ -> False
+      refused "/v1/mark" [ [ "subject", "x" ] ] `shouldBe` True
+      refused "/v1/mark" [ [ "kind", "favorite" ] ] `shouldBe` True
+      refused "/v1/unmark" [ [ "kind", "favorite" ] ] `shouldBe` True
+      refused "/v1/settle" [ [ "how", "fixed" ] ] `shouldBe` True
+      refused "/v1/mark" [ [ "kind", "favorite" ], [ "subject", "x" ] ] `shouldBe` False
+  describe "a request to change tags" $ do
+    it "reads each field once and every file" $ do
+      having (edits [ [ "set", "genre", "Jazz" ], [ "set", "album_artist", "Miles Davis" ], [ "file", "a/b.flac" ], [ "file", "c.mp3" ] ]) $ \a -> do
+        eSet a `shouldBe` [ (Genre, "Jazz"), (AlbumArtist, "Miles Davis") ]
+        eFiles a `shouldBe` [ "a/b.flac", "c.mp3" ]
+    it "takes an empty value, which removes the tag" $
+      fmap eSet (edits [ [ "set", "genre", "" ], [ "file", "a.flac" ] ]) `shouldBe` Right [ (Genre, "") ]
+    it "refuses a field it does not know, a field set twice, no field and no file" $ do
+      edits [ [ "set", "mood", "blue" ], [ "file", "a.flac" ] ] `shouldSatisfy` isLeft
+      edits [ [ "set", "genre", "Jazz" ], [ "set", "genre", "Bop" ], [ "file", "a.flac" ] ] `shouldSatisfy` isLeft
+      edits [ [ "file", "a.flac" ] ] `shouldSatisfy` isLeft
+      edits [ [ "set", "genre", "Jazz" ] ] `shouldSatisfy` isLeft
+    it "takes a track as a number or a number of a total, and nothing else" $ do
+      fmap eSet (edits [ [ "set", "track", "3/12" ], [ "file", "a.flac" ] ]) `shouldBe` Right [ (Track, "3/12") ]
+      edits [ [ "set", "track", "three" ], [ "file", "a.flac" ] ] `shouldSatisfy` isLeft
+      edits [ [ "set", "disc", "B" ], [ "file", "a.flac" ] ] `shouldSatisfy` isLeft
+    it "goes by the last value asked for a field of a file" $
+      latest [ (Genre, "Jazz" :: String), (Title, "A"), (Genre, "Bop") ] `shouldBe` [ (Title, "A"), (Genre, "Bop") ]
+  describe "where a file taken out is held" $ do
+    it "is a hidden folder at the top of its own root unless one is given" $ do
+      quarantineOf Nothing "/srv/music" `shouldBe` "/srv/music/.filebort-quarantine"
+      quarantineOf (Just "/srv/held") "/srv/music" `shouldBe` "/srv/held"
+  describe "an edit of a file's tags" $ do
+    it "names every field as the catalog's column and reads the name back" $
+      map (readField . fieldWord) fields `shouldBe` map Just fields
+    it "is made to the kinds of file that read back, by their ending in any case" $
+      map writable [ "a.flac", "a.MP3", "x/y.m4a", "a.ogg", "a.oga", "a.opus", "a.wav", "a.aiff", "flac", "a.flac.txt" ]
+        `shouldBe` [ True, True, True, True, True, True, False, False, False, False ]
+    it "asks kid3-cli in JSON, in plain ASCII whatever the value holds" $ do
+      request "genre" "Jazz" `shouldBe` "{\"method\":\"set\",\"params\":[\"genre\",\"Jazz\"]}"
+      request "title" "a \"b\" \\ c" `shouldBe` "{\"method\":\"set\",\"params\":[\"title\",\"a \\\"b\\\" \\\\ c\"]}"
+      request "title" "N\195\164w \230\151\165" `shouldBe` "{\"method\":\"set\",\"params\":[\"title\",\"N\\u00e4w \\u65e5\"]}"
+      request "title" "\240\159\142\181" `shouldBe` "{\"method\":\"set\",\"params\":[\"title\",\"\\ud83c\\udfb5\"]}"
+      request "ALBUM ARTIST" "" `shouldBe` "{\"method\":\"set\",\"params\":[\"ALBUM ARTIST\",\"\"]}"
+      all (\c -> c >= ' ' && c < '\DEL') (request "title" "tab\there \195\169\226\128\147") `shouldBe` True
+    it "makes a value one line of text with nothing but text at its ends" $ do
+      clean "  Jazz  " `shouldBe` Just "Jazz"
+      clean "two\nlines\r" `shouldBe` Just "two lines"
+      clean "N\195\164w" `shouldBe` Just "N\195\164w"
+      clean "\255\254" `shouldBe` Nothing
+      clean (B.replicate 2001 'x') `shouldBe` Nothing
+    it "takes a file to agree when it says what was asked" $ do
+      agrees Genre "Jazz" (Just "Jazz") `shouldBe` True
+      agrees Genre "Jazz" (Just "music") `shouldBe` False
+      agrees Genre "Jazz" Nothing `shouldBe` False
+    it "takes an empty value to ask for the tag to be gone" $ do
+      agrees Genre "" Nothing `shouldBe` True
+      agrees Genre "" (Just "") `shouldBe` True
+      agrees Genre "" (Just "music") `shouldBe` False
+    it "compares a disc and a track as numbers" $ do
+      agrees Track "3/12" (Just "3") `shouldBe` True
+      agrees Track "03" (Just "3") `shouldBe` True
+      agrees Track "4" (Just "3") `shouldBe` False
+      agrees Disc "2" Nothing `shouldBe` False
+    it "finds a tag that says the same under a spelling the probe would read first" $ do
+      staleIn [ "ALBUM ARTIST", "TITLE", "album_artist" ] [ AlbumArtist ] `shouldBe` [ "ALBUM ARTIST" ]
+      staleIn [ "Album Artist", "Track Number", "YEAR" ] [ AlbumArtist, Track, Date ] `shouldBe` [ "Album Artist", "Track Number", "YEAR" ]
+    it "leaves the names kid3 writes, and names of fields not asked for" $ do
+      staleIn [ "TITLE", "title", "album_artist", "TDOR", "track", "disc", "GENRE" ] fields `shouldBe` []
+      staleIn [ "ALBUM ARTIST" ] [ Genre ] `shouldBe` []
+    it "works on a copy beside the file, hidden, ending as the file does" $ do
+      hiddenBeside "/srv/music/A/B (1959)/01 x.flac" `shouldBe` "/srv/music/A/B (1959)/.filebort-edit-01 x.flac"
+      hiddenBeside "x.mp3" `shouldBe` ".filebort-edit-x.mp3"
+  describe "taking a movie or an episode out of the library" $ do
+    it "holds a path under the quarantine folder as it was under its library" $ do
+      let roots = [ "/srv/video/Movies", "/srv/video/TV" ]
+      heldPath roots "/srv/video/.held" "/srv/video/Movies/Heat (1995)" `shouldBe` "/srv/video/.held/Movies/Heat (1995)"
+      heldPath roots "/srv/video/.held" "/srv/video/Movies/Heat (1995)/Heat (1995) - 4K.mkv" `shouldBe` "/srv/video/.held/Movies/Heat (1995)/Heat (1995) - 4K.mkv"
+      heldPath roots "/srv/video/.held" "/srv/video/TV/Severance/Season 02/Severance S02E01.mkv" `shouldBe` "/srv/video/.held/TV/Severance/Season 02/Severance S02E01.mkv"
+    it "holds a file that is in neither library by its name alone" $
+      heldPath [ "/srv/video/Movies", "" ] "/q" "/srv/intake/Mystery.2019.mkv" `shouldBe` "/q/other/Mystery.2019.mkv"
+    it "does not take a library whose name another's starts with for that other" $
+      heldPath [ "/srv/video/Movies" ] "/q" "/srv/video/Movies2/A/a.mkv" `shouldBe` "/q/other/a.mkv"
+    it "takes with a video the files beside it that carry its name, and no others" $
+      sidecars "Severance S02E01.mkv" [ "Severance S02E01.mkv", "Severance S02E01.nfo", "Severance S02E01-thumb.jpg", "Severance S02E01.en.srt", "Severance S02E010.mkv", "Severance S02E02.nfo", "season.nfo" ]
+        `shouldBe` [ "Severance S02E01.nfo", "Severance S02E01-thumb.jpg", "Severance S02E01.en.srt" ]
+    it "looks for a folder's picture under the names Kodi uses, the folder's own first" $
+      posterNames "Heat (1995).mkv" `shouldBe` [ "poster.jpg", "poster.png", "folder.jpg", "Heat (1995)-poster.jpg" ]
+    it "orders movies by a name it knows, and by title for any other" $ do
+      sortOf "year" `shouldBe` "coalesce(m.year, f.hint_year)"
+      sortOf "size; drop table files" `shouldBe` sortOf "title"

@@ -134,6 +134,8 @@ module Nixtune.Catalog.Shelve
   , (</>)
   , folderOf
   , nameOf
+  , move
+  , firstFree
   , tryIO
   ) where
 

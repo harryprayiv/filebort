@@ -69,6 +69,13 @@ module Nixtune.Catalog.Catalog
   , tidy
   , untidy
   , relist
+  , Outcome (..)
+  , gotTables
+  , store
+  , taggedFiles
+  , shelveLock
+  , text
+  , untext
   ) where
 
 import Control.Concurrent (threadDelay)
@@ -520,9 +527,7 @@ data Outcome = Read' !ByteString !Facts | Unread !ByteString !String
 
 probeAll :: Settings -> Plan -> Pacer -> Status -> Db -> IO ()
 probeAll s plan pacer board db = do
-  exec db "create temporary table if not exists got (path text primary key, audio_id text, title text, artist text, album_artist text, album text, date text, original_date text, genre text, disc integer, track integer, duration_ms integer, codec text, sample_rate integer, bits integer, channels integer, bit_rate integer, mb_recording text, mb_track text, mb_release text, mb_release_group text, mb_artist text, mb_album_artist text, isrc text)"
-  exec db "create temporary table if not exists got_tags (path text, key text, value text)"
-  exec db "create temporary table if not exists got_failed (path text primary key, error text)"
+  gotTables db
   let tools = Tools (ffprobePath s) (ffmpegPath s)
       loop total = do
         -- How many files are read before any of them is written down.
@@ -563,6 +568,15 @@ worker tools pacer queue done = do
     modifyMVar_ done (pure . (either (Unread path) (Read' path) result :))
     restFrom pacer took size
     worker tools pacer queue done
+
+-- | The temporary tables `store` copies what was read into. Made once
+-- in every session that stores: the catalog's own, and the desk's,
+-- which stores what a file says after an edit (Desk).
+gotTables :: Db -> IO ()
+gotTables db = do
+  exec db "create temporary table if not exists got (path text primary key, audio_id text, title text, artist text, album_artist text, album text, date text, original_date text, genre text, disc integer, track integer, duration_ms integer, codec text, sample_rate integer, bits integer, channels integer, bit_rate integer, mb_recording text, mb_track text, mb_release text, mb_release_group text, mb_artist text, mb_album_artist text, isrc text)"
+  exec db "create temporary table if not exists got_tags (path text, key text, value text)"
+  exec db "create temporary table if not exists got_failed (path text primary key, error text)"
 
 store :: Db -> [Outcome] -> IO ()
 store db outcomes = do

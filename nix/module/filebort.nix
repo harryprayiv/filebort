@@ -63,6 +63,7 @@ in
   imports = [
     ./music.nix
     ./video.nix
+    ./desk.nix
   ];
 
   options.services.filebort.package = lib.mkOption {

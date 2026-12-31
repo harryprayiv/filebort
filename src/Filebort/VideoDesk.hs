@@ -1,0 +1,445 @@
+-- | The movie and TV library's desk: `filebort desk`.
+--
+-- The stages name what arrives and put it away, on a timer, with
+-- nobody watching. This is the door for a person: look at what the
+-- library holds, mark what is wrong with it, say which movie a file
+-- the resolver could not place is, and have a thing taken out. It is
+-- the music half's desk (Nixtune.Catalog.Desk) for the other library,
+-- and a page speaks to both the same way: the listening is the api's
+-- (Api.serveOn), the marks are the same table and the same code
+-- (Marks), and bodies and replies are lines in COPY's text format.
+--
+-- WHAT IT ANSWERS.
+--
+--   GET  /v1/desk         `library video`; `edits 0`: nothing of a
+--                         video's own tags is edited here; `assign 1`
+--                         when a TMDB key is there to check a movie's
+--                         number with, 0 when not; `quarantine 1` when
+--                         a folder for it is configured, 0 when not;
+--                         `reasons` and the words a thing can be wrong
+--                         by.
+--
+--   POST /v1/mark, /v1/unmark, /v1/settle, /v1/marks, /v1/marked
+--                         Marks (Marks.route). A subject is a file's
+--                         id in the renamer's database, which is its
+--                         checksum and size and so the same file
+--                         wherever it is moved.
+--
+--   POST /v1/movies       Movie files, one line each. `q` is text that
+--                         must be in the title, the original title or
+--                         the file's name; `marked` and a kind of mark
+--                         keeps the files with an open mark of that
+--                         kind; `sort` is title, year, added or size
+--                         and `desc 1` turns it round; `offset` and
+--                         `limit` are the window. Fourteen fields: the
+--                         file's id, the TMDB number, title, year,
+--                         stage, path, height, codec, size, length in
+--                         seconds, how it was matched, how sure, when
+--                         (unix seconds), and how many lines the whole
+--                         result has.
+--
+--   POST /v1/shows        Shows with files, one line each: the TMDB
+--                         number, name, first year, episodes with a
+--                         file, seasons, files, and the id of one of
+--                         its files, to ask for its picture by. `q` as
+--                         above.
+--
+--   POST /v1/episodes     The files of one show: `show` and its number.
+--                         The file's id, season, episode, the
+--                         episode's title, stage, path, height, codec,
+--                         size, length in seconds.
+--
+--   POST /v1/pending      What `filebort pending` prints, for a page:
+--                         a line `file`, its id, name, folder, and the
+--                         title and year read from its name, for each
+--                         movie file the resolver could not place; and
+--                         after it a line `candidate`, the file's id,
+--                         the TMDB number, title, year and score for
+--                         each movie TMDB offered for it.
+--
+--   POST /v1/assign       Say which movie a file is: `file` and its id,
+--                         `tmdb` and the movie's number. It is
+--                         `filebort movie-assign`, with its check that
+--                         TMDB knows the number. The next run of the
+--                         stages renames the file as that movie.
+--
+--   GET  /v1/poster/ID    The picture in a file's folder, for a page
+--                         to show: poster.jpg, folder.jpg or the
+--                         file's own -poster.jpg, there or one or two
+--                         folders up (a season's is its show's). 404
+--                         when there is none.
+--
+--   POST /v1/quarantine   Take a marked file out of the library.
+--                         `mark` and an open wrong mark's number, once
+--                         for each; `dry 1` to be told what would go
+--                         and move nothing. THE MOVE, below.
+--
+--   POST /v1/restore      Put one back: `id` and its number in
+--                         /v1/quarantined.
+--
+--   POST /v1/quarantined  What is out: the number, the mark's, the
+--                         file's id, where it was, where it is held,
+--                         the state (held, restored, failed), why it
+--                         failed, and when (unix seconds).
+--
+-- THE MOVE is a rename and nothing else. A movie that is the only
+-- file of the library in a folder of its own, directly under the movie
+-- library, goes as that folder, with its NFO, its pictures and its
+-- subtitles. Any other file (an episode, or one of two copies of a
+-- movie that share a folder) goes with
+-- the files beside it that carry its name (an episode's NFO, its
+-- subtitles, its thumbnail). They go to the same place under the
+-- quarantine folder. A library is tens of gigabytes a film, so nothing
+-- is copied: a quarantine folder on another file system than the
+-- library is refused, and says so. Nothing is ever deleted here.
+--
+-- A file taken out has the stage `quarantined` in the renamer's
+-- table. No stage reads that word, so the file is neither in the
+-- library nor missing: it is not counted, not renamed again, and not
+-- swept away with the rows of files that are gone. Putting it back
+-- gives it the stage it had.
+module Filebort.VideoDesk
+  ( VideoDesk (..)
+  , desk
+  , schema
+  , sortOf
+  , sidecars
+  , posterNames
+  , heldPath
+  ) where
+
+import Control.Concurrent.MVar (MVar, modifyMVar, newMVar)
+import Control.Exception (SomeException, try)
+import Control.Monad (forM, forM_, unless, when)
+import Data.ByteString (ByteString)
+import Data.ByteString.Char8 qualified as B
+import Data.Char (toLower)
+import Data.List (isPrefixOf, isSuffixOf)
+import Data.Maybe (fromMaybe, isJust)
+import Filebort.Stages (acrossMounts)
+import Nixtune.Catalog.Api (Request (..), bodyLines, plain, respond, serveOn, tsv)
+import Nixtune.Catalog.Catalog (text, untext)
+import Nixtune.Catalog.Marks qualified as Marks
+import Nixtune.Catalog.Psql (Db, copyIn, exec, rows)
+import Nixtune.Catalog.Psql qualified as Psql
+import Nixtune.Catalog.Shelve (tryIO)
+import System.Directory (createDirectoryIfMissing, doesFileExist, doesPathExist, getFileSize, listDirectory, renamePath)
+import System.IO (hPutStrLn, stderr)
+
+-- | What the desk is run with.
+data VideoDesk = VideoDesk
+  { vListen :: !(String, Int)
+  , vOpen :: !(IO Db)
+  -- ^ a new session on the renamer's database
+  , vMovies :: !FilePath
+  -- ^ the movie library's root
+  , vTv :: !FilePath
+  -- ^ the TV library's root
+  , vQuarantine :: !(Maybe FilePath)
+  , vAssign :: !(Maybe (Int -> Int -> IO ()))
+  -- ^ `filebort movie-assign`, when a TMDB key is there
+  }
+
+say :: String -> IO ()
+say = hPutStrLn stderr
+
+-- | The desk's own table, beside the marks. `was` and `held_at` are
+-- what was moved: a folder, or a file whose companions went with it
+-- (`companions`, their names, a tab between).
+schema :: [ByteString]
+schema =
+  [ "create table if not exists desk_quarantined (\
+    \ id bigserial primary key,\
+    \ mark bigint,\
+    \ file_id bigint not null,\
+    \ was text not null,\
+    \ held_at text not null,\
+    \ companions text not null default '',\
+    \ was_stage text not null,\
+    \ state text not null check (state in ('held', 'restored', 'failed')),\
+    \ error text,\
+    \ at timestamptz not null default now(),\
+    \ done_at timestamptz)"
+  ]
+
+prepare :: Db -> IO ()
+prepare db = do
+  mapM_ (exec db) schema
+  Marks.prepare db
+  exec db "create temporary table if not exists vdesk_ask (word text, kind text, n bigint)"
+  exec db "create temporary table if not exists vdesk_put (mark bigint, file_id bigint, was text, held_at text, companions text, was_stage text, error text)"
+
+-- | What /v1/movies can be ordered by, as SQL over a file (f), its
+-- movie (m) and its association (a). Any other name is the title.
+sortOf :: ByteString -> ByteString
+sortOf = \case
+  "year" -> "coalesce(m.year, f.hint_year)"
+  "added" -> "coalesce(a.associated_at, f.probed_at)"
+  "size" -> "f.size_bytes"
+  _ -> "lower(coalesce(m.title, f.original_name))"
+
+-- | The names in a folder that go with a video file when it is moved
+-- by itself: those that start with its name without the ending,
+-- followed by a dot or a hyphen. The video itself is not among them.
+sidecars :: FilePath -> [FilePath] -> [FilePath]
+sidecars video names = [ n | n <- names, n /= video, (stem <> ".") `isPrefixOf` n || (stem <> "-") `isPrefixOf` n ]
+  where
+    stem = case break (== '.') (reverse video) of
+      (_, _ : mets) | not (null mets) -> reverse mets
+      _ -> video
+
+-- | The names a folder's picture can have, for a video of this name,
+-- most wanted first.
+posterNames :: FilePath -> [FilePath]
+posterNames video = [ "poster.jpg", "poster.png", "folder.jpg", stem <> "-poster.jpg" ]
+  where
+    stem = case break (== '.') (reverse video) of
+      (_, _ : mets) | not (null mets) -> reverse mets
+      _ -> video
+
+-- | Where a path is held: under the quarantine folder, in a folder
+-- named as the library it was in, at the path it had in that library.
+-- So with the libraries /srv/video/Movies and /srv/video/TV,
+-- /srv/video/Movies/Heat (1995) is held at Q/Movies/Heat (1995), and
+-- an episode at Q/TV/Show/Season 02/its name. A path in neither
+-- library (a file still in a queue) is held at Q/other/its name.
+heldPath :: [FilePath] -> FilePath -> FilePath -> FilePath
+heldPath roots quarantine was = case [ nameOf root <> drop (length root) was | root <- roots, not (null root), (root <> "/") `isPrefixOf` was ] of
+  (under : _) -> quarantine <> "/" <> under
+  [] -> quarantine <> "/other/" <> nameOf was
+
+parentOf :: FilePath -> FilePath
+parentOf = reverse . drop 1 . dropWhile (/= '/') . reverse
+
+nameOf :: FilePath -> FilePath
+nameOf = reverse . takeWhile (/= '/') . reverse
+
+type Held = MVar (Maybe Db)
+
+withDb :: VideoDesk -> Held -> (Db -> IO a) -> IO (Either String a)
+withDb v held work = modifyMVar held $ \current -> do
+  r <- try $ do
+    db <- maybe (vOpen v >>= \d -> prepare d >> pure d) pure current
+    out <- work db
+    pure (db, out)
+  case r of
+    Right (db, out) -> pure (Just db, Right out)
+    Left (e :: SomeException) -> do
+      say ("desk: the database did not answer: " <> show e)
+      forM_ current (\db -> try (Psql.close db) :: IO (Either SomeException ()))
+      pure (Nothing, Left "the renamer's database is not answering")
+
+-- | Listen and answer, for ever.
+desk :: VideoDesk -> IO ()
+desk v = do
+  held <- newMVar Nothing
+  made <- withDb v held (const (pure ()))
+  either (\why -> say ("desk: " <> why)) pure made
+  say
+    ( "desk: movies and TV; "
+        <> maybe "no quarantine folder is configured (FILEBORT_PATH_QUARANTINE), so nothing is taken out" ("files taken out go to " <>) (vQuarantine v)
+        <> maybe "; no TMDB key, so no movie is assigned by hand here" (const "; a movie can be assigned by hand") (vAssign v)
+    )
+  serveOn "desk" (vListen v) (route v held)
+
+route :: VideoDesk -> Held -> Request -> ByteString -> IO ByteString
+route v held r body = case (target r, method r) of
+  ("/v1/desk", "GET") ->
+    pure . tsv $
+      [ [ Just "library", Just "video" ]
+      , [ Just "edits", Just "0" ]
+      , [ Just "assign", Just (if isJust (vAssign v) then "1" else "0") ]
+      , [ Just "quarantine", Just (if isJust (vQuarantine v) then "1" else "0") ]
+      , Just "reasons" : map Just Marks.reasons
+      ]
+  (t, "GET") | Just rest <- B.stripPrefix "/v1/poster/" t, Just (n, "") <- B.readInt rest -> poster n
+  (t, "POST")
+    | Just asked <- Marks.route t ls -> either refuse (answering tsv) asked
+    | t == "/v1/movies" -> answering tsv (\db -> ask db (word "q") (word "marked") 0 >> rows db moviesStatement)
+    | t == "/v1/shows" -> answering tsv (\db -> ask db (word "q") "" 0 >> rows db showsStatement)
+    | t == "/v1/episodes" -> case numbers "show" of
+        (n : _) -> answering tsv (\db -> ask db "" "" n >> rows db episodesStatement)
+        [] -> refuse "say which: a line of show and its number"
+    | t == "/v1/pending" -> answering tsv (`rows` pendingStatement)
+    | t == "/v1/assign" -> case (vAssign v, numbers "file", numbers "tmdb") of
+        (Nothing, _, _) -> refuse "this desk has no TMDB key, so it cannot check a movie's number"
+        (Just assign, file : _, movie : _) -> do
+          r' <- try (assign file movie)
+          case r' of
+            Left (e :: SomeException) -> pure (plain 503 (B.pack (show e) <> "\n"))
+            Right () -> answering assigned (\db -> ask db "" "" file >> rows db ("select a.tmdb_id from associations a, vdesk_ask o where a.file_id = o.n and a.match_source = 'manual' and a.tmdb_id = " <> B.pack (show movie)))
+        _ -> refuse "a line of file and its id, and a line of tmdb and the movie's number"
+    | t == "/v1/quarantine" -> case (vQuarantine v, numbers "mark") of
+        (Nothing, _) -> refuse "this desk has no quarantine folder (FILEBORT_PATH_QUARANTINE), so it takes nothing out"
+        (_, []) -> refuse "say which: a line of mark and an open wrong mark's number"
+        (Just q, ids) -> answering tsv (takeOut v q (word "dry" == "1") (take Marks.maxSubjects ids))
+    | t == "/v1/restore" -> case numbers "id" of
+        [] -> refuse "say which: a line of id and a number from /v1/quarantined"
+        ids -> answering tsv (putBack ids)
+    | t == "/v1/quarantined" -> answering tsv (`rows` "select id, mark, file_id, was, held_at, state, error, extract(epoch from coalesce(done_at, at))::bigint from desk_quarantined where state <> 'restored' order by id desc limit 2000")
+  (t, _) | t `elem` known -> pure (plain 405 "POST only, but for GET /v1/desk and /v1/poster\n")
+  _ -> pure (plain 404 "no such thing here\n")
+  where
+    ls = bodyLines body
+    pairs = [ (k, val) | [ Just k, Just val ] <- ls ]
+    word name = fromMaybe "" (lookup name pairs)
+    numbers name = [ n | (k, val) <- pairs, k == name, Just (n, rest) <- [ B.readInt val ], B.null rest, n > 0 ]
+    number name fallback = case numbers name of
+      (n : _) -> n
+      [] -> fallback
+    known = [ "/v1/desk", "/v1/mark", "/v1/unmark", "/v1/settle", "/v1/marks", "/v1/marked", "/v1/movies", "/v1/shows", "/v1/episodes", "/v1/pending", "/v1/assign", "/v1/quarantine", "/v1/restore", "/v1/quarantined" ]
+    refuse why = pure (plain 400 (B.pack why <> "\n"))
+    answering shape work = either (\why -> plain 503 (B.pack why <> "\n")) shape <$> withDb v held work
+    assigned = \case
+      [] -> plain 400 "nothing was written: TMDB does not know that number, or there is no such file\n"
+      _ -> plain 200 "ok\n"
+    ask :: Db -> ByteString -> ByteString -> Int -> IO ()
+    ask db w kind n = do
+      exec db "truncate vdesk_ask"
+      copyIn db "vdesk_ask (word, kind, n)" [ [ Just w, Just kind, Just (B.pack (show n)) ] ]
+    -- The window and the order are numbers and words of this file.
+    window = " offset " <> B.pack (show (max 0 (min 10000000 (number "offset" 0)))) <> " limit " <> B.pack (show (max 1 (min 2000 (number "limit" 200))))
+    moviesStatement =
+      "select f.file_id, m.tmdb_id, coalesce(m.title, f.hint_title, f.original_name), coalesce(m.year, f.hint_year), f.stage, f.original_path,\
+      \ f.height, f.video_codec, f.size_bytes, round(f.duration_sec)::bigint, a.match_source, a.confidence,\
+      \ extract(epoch from coalesce(a.associated_at, f.probed_at))::bigint, count(*) over ()\
+      \ from files f left join associations a on a.file_id = f.file_id left join movies m on m.tmdb_id = a.tmdb_id cross join vdesk_ask o\
+      \ where f.media_kind = 'movie' and f.stage not in ('missing', 'quarantined')\
+      \ and (o.word = '' or position(lower(o.word) in lower(coalesce(m.title, '') || ' ' || coalesce(m.original_title, '') || ' ' || f.original_name)) > 0)\
+      \ and (o.kind = '' or exists (select 1 from marks k where k.subject = f.file_id::text and k.kind = o.kind and k.settled_at is null))\
+      \ order by "
+        <> sortOf (word "sort")
+        <> (if word "desc" == "1" then " desc" else " asc")
+        <> " nulls last, f.file_id"
+        <> window
+    showsStatement =
+      "select s.tmdb_show_id, s.name, s.first_air_year, count(distinct (e.season, e.episode)), count(distinct e.season), count(distinct e.file_id), min(e.file_id)\
+      \ from shows s join episode_associations e on e.tmdb_show_id = s.tmdb_show_id\
+      \ join files f on f.file_id = e.file_id and f.stage not in ('missing', 'quarantined') cross join vdesk_ask o\
+      \ where (o.word = '' or position(lower(o.word) in lower(s.name)) > 0)\
+      \ group by s.tmdb_show_id, s.name, s.first_air_year order by lower(s.name)"
+    episodesStatement =
+      "select f.file_id, e.season, e.episode, coalesce(p.title, ''), f.stage, f.original_path, f.height, f.video_codec, f.size_bytes, round(f.duration_sec)::bigint\
+      \ from episode_associations e join files f on f.file_id = e.file_id and f.stage not in ('missing', 'quarantined')\
+      \ left join episodes p on p.tmdb_show_id = e.tmdb_show_id and p.season = e.season and p.episode = e.episode cross join vdesk_ask o\
+      \ where e.tmdb_show_id = o.n order by e.season, e.episode, f.file_id"
+    pendingStatement =
+      "select kind, file_id, c1, c2, c3, c4 from (\
+      \ select 'file' as kind, f.file_id, f.original_name as c1, substring(f.original_path from '([^/]+)/[^/]+$') as c2, f.hint_title as c3, f.hint_year::text as c4, 1000000 as score\
+      \ from files f left join associations a on a.file_id = f.file_id\
+      \ where a.file_id is null and f.stage not in ('buffer', 'missing', 'quarantined') and f.media_kind = 'movie'\
+      \ union all\
+      \ select 'candidate', c.file_id, c.tmdb_id::text, c.title, left(c.release_date, 4), c.score::text, c.score\
+      \ from resolve_candidates c join files f on f.file_id = c.file_id where f.stage not in ('missing', 'quarantined')\
+      \ ) pending order by file_id, score desc"
+    poster n = do
+      found <- withDb v held (\db -> ask db "" "" n >> rows db "select f.original_path from files f, vdesk_ask o where f.file_id = o.n")
+      case found of
+        Right [ [ Just path ] ] -> do
+          let file = untext path
+              dirs = take 3 (iterate parentOf (parentOf file))
+              candidates = [ d <> "/" <> name | d <- dirs, name <- posterNames (nameOf file), not (null d) ]
+          there <- firstThat candidates
+          case there of
+            Nothing -> pure (plain 404 "no picture beside it\n")
+            Just p -> do
+              got <- tryIO (B.readFile p)
+              pure (either (const (plain 404 "the picture could not be read\n")) (respond 200 (if ".png" `isSuffixOf` map toLower p then "image/png" else "image/jpeg")) got)
+        _ -> pure (plain 404 "no such file\n")
+    firstThat [] = pure Nothing
+    firstThat (p : rest) = do
+      ok <- doesFileExist p
+      small <- if ok then either (const False) (< 8000000) <$> tryIO (getFileSize p) else pure False
+      if small then pure (Just p) else firstThat rest
+
+-- | Take out what the marks named. The reply is a line for each: the
+-- mark, the file's id, where it was, where it is held or would be, and
+-- why not when it could not be moved.
+takeOut :: VideoDesk -> FilePath -> Bool -> [Int] -> Db -> IO [[Maybe ByteString]]
+takeOut v quarantine dry ids db = do
+  exec db "truncate mark_in"
+  copyIn db "mark_in (id)" [ [ Just (B.pack (show n)) ] | n <- ids ]
+  named <-
+    rows
+      db
+      "select m.id, f.file_id, f.original_path, f.media_kind, f.stage from marks m join files f on f.file_id::text = m.subject\
+      \ where m.kind = 'wrong' and m.settled_at is null and m.subject ~ '^[0-9]+$' and m.id in (select id from mark_in where id is not null)\
+      \ and f.stage not in ('missing', 'quarantined') order by m.id"
+  done <- forM named $ \case
+    [ Just mark, Just file, Just pathB, Just kind, Just stage ] -> do
+      let path = untext pathB
+          folder = parentOf path
+      -- How many of the library's files that folder holds. A second
+      -- copy of the movie beside this one is not what was marked.
+      exec db "truncate vdesk_ask"
+      copyIn db "vdesk_ask (word, kind, n)" [ [ Just (text folder), Just "", Just "0" ] ]
+      sharing <- rows db "select count(*) from files f, vdesk_ask o where f.stage not in ('missing', 'quarantined') and left(f.original_path, length(o.word) + 1) = o.word || '/'"
+      let -- A movie alone in a folder of its own, directly under the
+          -- library.
+          whole = kind == "movie" && parentOf folder == vMovies v && not (null folder) && sharing == [ [ Just "1" ] ]
+          was = if whole then folder else path
+          held = heldPath [ vMovies v, vTv v ] quarantine was
+      beside <- if whole then pure [] else either (const []) (sidecars (nameOf path)) <$> tryIO (listDirectory folder)
+      taken <- doesPathExist held
+      result <-
+        if taken
+          then pure (Left "something is already held under that name")
+          else if dry then pure (Right ()) else moving was held beside
+      pure [ Just mark, Just file, Just (text was), Just (text held), Just (text (concatMap (<> "\t") beside)), Just stage, either (Just . text) (const Nothing) result ]
+    _ -> pure []
+  unless dry $ do
+    exec db "truncate vdesk_put"
+    copyIn db "vdesk_put (mark, file_id, was, held_at, companions, was_stage, error)" (filter (not . null) done)
+    exec db "begin"
+    exec db "insert into desk_quarantined (mark, file_id, was, held_at, companions, was_stage, state, error, done_at) select mark, file_id, was, held_at, companions, was_stage, case when error is null then 'held' else 'failed' end, error, now() from vdesk_put"
+    -- Every file that was under what moved, not only the one marked:
+    -- two copies of a movie can share its folder.
+    exec db "update files f set stage = 'quarantined' from vdesk_put p where p.error is null and f.stage not in ('missing', 'quarantined') and (f.original_path = p.was or left(f.original_path, length(p.was) + 1) = p.was || '/')"
+    exec db "update marks set settled_at = now(), settled_how = 'quarantined' where settled_at is null and id in (select mark from vdesk_put where error is null)"
+    exec db "commit"
+  pure [ [ mark, file, was, held, why ] | [ mark, file, was, held, _, _, why ] <- done ]
+  where
+    moving was held beside = do
+      r <- tryIO (createDirectoryIfMissing True (parentOf held) >> renamePath was held)
+      case r of
+        Left why
+          | acrossMounts why -> pure (Left "the quarantine folder is on another file system than the library, and a library file is not copied. Put it on the same one")
+          | otherwise -> pure (Left why)
+        Right () -> do
+          -- What carries its name goes with it. One that will not is
+          -- said and left; the video is out either way.
+          forM_ beside $ \name -> do
+            moved <- tryIO (renamePath (parentOf was <> "/" <> name) (parentOf held <> "/" <> name))
+            either (\why -> say ("desk: left behind: " <> parentOf was <> "/" <> name <> ": " <> why)) pure moved
+          pure (Right ())
+
+-- | Put back what is held, where nothing has taken its place. The
+-- reply is a line for each: its number and why not, or nothing.
+putBack :: [Int] -> Db -> IO [[Maybe ByteString]]
+putBack ids db = do
+  exec db "truncate mark_in"
+  copyIn db "mark_in (id)" [ [ Just (B.pack (show n)) ] | n <- ids ]
+  held <- rows db "select id, was, held_at, companions from desk_quarantined where state = 'held' and id in (select id from mark_in where id is not null) order by id"
+  done <- forM held $ \case
+    [ Just i, Just wasB, Just heldB, Just beside ] -> do
+      let was = untext wasB
+          at = untext heldB
+      taken <- doesPathExist was
+      r <-
+        if taken
+          then pure (Left "something is where it was, so it stays held")
+          else tryIO (createDirectoryIfMissing True (parentOf was) >> renamePath at was)
+      when (either (const False) (const True) r) $
+        forM_ (filter (not . null) (map untext (B.split '\t' beside))) $ \name ->
+          tryIO (renamePath (parentOf at <> "/" <> name) (parentOf was <> "/" <> name))
+      pure [ Just i, either (Just . text) (const Nothing) r ]
+    _ -> pure []
+  exec db "truncate vdesk_put"
+  copyIn db "vdesk_put (mark, error)" (filter (not . null) done)
+  exec db "begin"
+  exec db "update files f set stage = q.was_stage from desk_quarantined q join vdesk_put p on p.mark = q.id where p.error is null and f.stage = 'quarantined' and (f.original_path = q.was or left(f.original_path, length(q.was) + 1) = q.was || '/')"
+  exec db "update marks set settled_how = 'restored' where settled_how = 'quarantined' and id in (select q.mark from desk_quarantined q join vdesk_put p on p.mark = q.id where p.error is null)"
+  exec db "update desk_quarantined q set state = 'restored', error = null, done_at = now() from vdesk_put p where p.mark = q.id and p.error is null"
+  exec db "update desk_quarantined q set error = p.error from vdesk_put p where p.mark = q.id and p.error is not null"
+  exec db "commit"
+  pure (filter (not . null) done)

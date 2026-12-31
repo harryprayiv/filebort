@@ -1,0 +1,39 @@
+package:
+  name: filebort-desk
+  dependencies:
+    - aff
+    - affjax
+    - affjax-web
+    - arrays
+    - control
+    - datetime
+    - deku
+    - effect
+    - either
+    - foldable-traversable
+    - http-methods
+    - hyrule
+    - integers
+    - maybe
+    - numbers
+    - prelude
+    - refs
+    - strings
+    - tuples
+    - web-dom
+    - web-events
+    - web-html
+    - web-uievents
+  test:
+    main: ModelSpec
+    dependencies:
+      - console
+      - exceptions
+  bundle:
+    module: Main
+    platform: browser
+    outfile: index.js
+workspace:
+  packageSet:
+    registry: 88.0.1
+  extraPackages: {}

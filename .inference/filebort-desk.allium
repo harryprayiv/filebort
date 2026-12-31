@@ -1,0 +1,445 @@
+-- filebort-desk.allium
+--
+-- The desk: where a person corrects what the programs got wrong.
+--
+-- filebort's two halves name and put away music, movies and TV by rule,
+-- with nobody watching. The owner, 2026-12-31 11:15: "I am also looking
+-- for a way to flag media that is incorrect that I stumble upon in my
+-- travels ... (as well as a way of favoriting tracks that I like) ...
+-- an interactive manual renamer built into filebort ... so I can run it
+-- anywhere that a web app can be run. I'd love to be able to pull it up
+-- on my android TV and mark items in my Kodi library ... It needs to
+-- work across all of my different types of media ... It needs to edit
+-- the database, the id3, and the filename ... Let's get this next
+-- feature right. This seems powerful if done right and kludgey if done
+-- wrong."
+--
+-- This file is the whole of it: the marks, the edits, the taking out,
+-- the two doors, and the page. filebort.allium and filebort-music.allium
+-- say what the halves do by themselves and are not changed by it, but
+-- for one read-only question the api gained (ApiListsValues, below).
+--
+-- WHAT WOULD MAKE IT KLUDGEY, and the rule that keeps each out:
+--
+--   two ideas of a mark, one for each library    OneMarkTable
+--   a mark that follows a name and is lost at    MarkFollowsTheThing
+--     the next rename
+--   an edit that writes the file and leaves      EditIsThreeThingsInOrder
+--     the database or the name behind
+--   an edit that damages a file                  EditNeverTrustsItsTool
+--   a button that deletes                        NothingIsDeleted
+--   a page that only works with both halves      PageShowsWhatAnswers
+--   a read-only api that quietly learned to      TheApiStillOnlyReads
+--     write
+--
+-- NOT IN THIS VERSION, said here so it is not mistaken for done:
+--
+--   * nixtune's page has no heart and no flag yet. The door it would
+--     speak to is here (MusicDesk); a room's nginx would proxy it as it
+--     proxies the api.
+--   * A movie's or an episode's own tags, its NFO, are not edited. A
+--     wrong movie is put right by assigning it again (AssignByHand) or
+--     taken out.
+--   * A label is kept in the database and is not written into a file's
+--     tags or an NFO.
+--   * No search of TMDB from the page. A movie is assigned from what
+--     the resolver was offered, or by its TMDB number.
+--   * An episode cannot be assigned by hand. filebort has no
+--     tv-assign verb for the door to stand on.
+--   * A cover, a booklet or an NFO left alone in a folder whose only
+--     audio or video file was taken out stays where it is.
+--   * The page asks for the first 200 rows of a list and then for more
+--     a button at a time. It does not draw 90,000 rows and scroll them.
+--   * Nobody signs in. The doors listen on their own machine, the page
+--     is the way in, and a firewall says who reaches the page
+--     (services.filebort.desk.allowFrom).
+--   * `filebort pending` and the status file's recent titles do not
+--     know the stage `quarantined`: a file taken out can still be
+--     listed by them. The desk's own lists leave it out.
+--   * A file an edit rewrote is owned by the desk's account, with the
+--     mode it had.
+
+config {
+    music_desk_listen: Address = 127.0.0.1:8612     -- filebort music desk --listen
+    video_desk_listen: Address = 127.0.0.1:8613     -- FILEBORT_DESK_LISTEN
+    kid3: Path?                                     -- --kid3; none: the music desk keeps marks and edits nothing
+    music_quarantine: Path?                         -- --quarantine; none: <root>/.filebort-quarantine
+    video_quarantine: Path?                         -- FILEBORT_PATH_QUARANTINE; none: nothing of video is taken out
+    keep_names: Boolean = false                     -- --keep-names
+    most_at_once: Integer = 4000                    -- subjects or files one request may name (Marks.maxSubjects)
+    edit_chunk: Integer = 20                        -- files edited before any is written down
+}
+
+-- ---------------------------------------------------------------------
+-- Marks
+
+entity Mark {
+    subject: Text            -- music: the audio id. video: the file's id in the renamer's table
+    kind: wrong | favorite | label
+    value: Text              -- wrong: one of reasons. label: the word. favorite: nothing
+    note: Text               -- at most 500 characters
+    seen_as: Text            -- what it was called when marked; for a person to read
+    by: Text                 -- what the page calls itself
+    at: Timestamp
+    settled_at: Timestamp?   -- wrong only
+    settled_how: fixed | dismissed | quarantined | restored
+}
+
+value reasons = [ wrong_item, wrong_tags, bad_copy, duplicate, other ]
+    -- wrong_item  it is not what it says it is
+    -- wrong_tags  it is what it says, and its names or tags are wrong
+    -- bad_copy    damaged, cut short, a bad rip, the wrong language, sound and picture apart
+    -- duplicate   the library has this already
+    -- other       see the note
+
+rule OneMarkTable {
+    ensures: the table `marks`, and every statement that reads or writes it, is one module (Marks)
+             used over the music database and over the movie and TV database
+    ensures: both doors answer /v1/mark, /v1/unmark, /v1/settle, /v1/marks and /v1/marked
+             with the same bodies and the same replies (Marks.route)
+    ensures: the five reasons are the same for a song, a movie and an episode
+    -- So a page has one form for "what is wrong with it", and a mark
+    -- on a film is the same kind of thing as a mark on a track.
+}
+
+rule MarkFollowsTheThing {
+    ensures: a music mark's subject is the audio id (Probe): the SHA-256 of the audio packets,
+             which a retag and a rename leave alone, and which two copies of one rip share
+    ensures: a video mark's subject is files.file_id, which is the file's checksum and size and
+             stays with it through every stage and move
+    ensures: nothing looks a mark up by seen_as
+    -- Tried 2026-12-31: a track marked, then edited so that it was
+    -- renamed to another folder, still showed its mark; both copies of
+    -- one rip under two names were taken out for one mark.
+}
+
+rule MarkIsSaid {
+    when: POST /v1/mark with a kind, and one or more subjects
+    requires: kind wrong has a value in reasons or none (none is other); kind label has a value of
+              at most 60 characters; kind favorite has none; a note is at most 500 characters;
+              at most config.most_at_once subjects
+    ensures: each subject has an open mark of that kind and value
+    ensures: a subject that already had one keeps it, and takes the new note if there is one
+    ensures: the reply names each subject and its mark's number
+    ensures: a request that breaks a requirement is answered 400 with the requirement in words,
+             and the database is not asked
+}
+
+rule MarkIsTakenBack {
+    when: POST /v1/unmark, by a kind and subjects or by marks' numbers
+    ensures: a favorite or a label named is deleted
+    ensures: a wrong named is settled as dismissed and never deleted
+    -- That it was said, by whom and when, stays known.
+}
+
+rule MarkIsSettled {
+    when: POST /v1/settle with marks' numbers and how (fixed or dismissed; none is fixed)
+    ensures: each open wrong named is settled that way
+    ensures: quarantined and restored are written by the doors alone, when they move a thing
+}
+
+invariant OneOpenMarkOfAKind {
+    for m1, m2 in Marks:
+        m1 != m2 and m1.subject = m2.subject and m1.kind = m2.kind and m1.value = m2.value
+            implies m1.settled_at != null or m2.settled_at != null
+    -- A unique index over the open ones. A settled mark does not stop
+    -- the same thing being said again.
+}
+
+invariant AMarkChangesNothingElse {
+    -- No file is renamed, retagged or moved because a mark exists.
+    for m in Marks: not Writes(m, Library)
+}
+
+-- ---------------------------------------------------------------------
+-- Editing a music file's tags
+
+entity Edit {
+    batch: Integer           -- one request
+    path: Path               -- the file when it was asked
+    field: title | artist | album_artist | album | date | original_date | genre | disc | track | composer
+    value: Text              -- empty removes the tag
+    was: Text?               -- what the file said before
+    state: asked | applied | failed
+    error: Text?
+    moved_to: Path?          -- under its root, when its new tags named another place
+    undoes: Integer?         -- the batch this one puts back
+}
+
+rule EditIsAsked {
+    when: POST /v1/edit at the music desk: a value for each of one or more fields, and files as a
+          query names them
+    requires: config.kid3 is set; each field once; a value is one line of UTF-8 of at most 2000
+              characters; a disc or a track is a number, a number of a total ("3/12"), or empty
+    ensures: an Edit for every file the catalog has read and every field, with `was` from the
+             catalog's row for the file
+    ensures: one whose value is what the file already says is applied at once and the file is
+             not touched
+    ensures: the reply is the batch's number, how many files it took and how many were asked for;
+             the files are worked on after the reply
+    -- A request only writes down what is wanted. That keeps it short
+    -- however many files it names and makes a batch something to watch.
+}
+
+rule EditIsThreeThingsInOrder {
+    when: the desk's worker takes a file with edits asked
+    ensures: 1. the tags are written and checked (EditNeverTrustsItsTool)
+    ensures: 2. what the file now says is stored as the catalog stores a probe's reading, with the
+                file's new size and time, so a query shows the new tags at once and the next
+                walk does not read the file again
+    ensures: 3. unless config.keep_names, where the new tags name another place (Name.belongs) the
+                file is renamed there by Tidy's plan and Tidy's apply: planned over every file of
+                the root so that no file is moved onto a name another has or would get, logged
+                before the move in the root's .tidy_log, under the lock that putting new music
+                away holds, with a saved playlist's line rewritten; and the catalog's row follows
+                the file
+    ensures: a file that fails at 1 is as it was and its edits are failed with the reason; one
+             that cannot be renamed at 3 keeps its new tags and its old name, and a later
+             `filebort music tidy --all` moves it
+    -- "It needs to edit the database, the id3, and the filename."
+    -- Tried 2026-12-31, the real desk, PostgreSQL 16, kid3 3.9.5: a
+    -- genre set on two FLACs and an MP3 was in the files, in the
+    -- catalog and in /v1/query's answer four seconds later. An album
+    -- changed on a file named in the library's pattern moved it to the
+    -- folder its new tags name, with the move in .tidy_log and one
+    -- probed row for it under the new path.
+}
+
+rule EditNeverTrustsItsTool {
+    -- kid3-cli ends with success whether or not it wrote anything.
+    ensures: the file is copied to a name beside it that starts with a dot, which the catalog's
+             walk and MPD leave out, and kid3-cli changes the copy
+    ensures: a name in the file that says what a field says under a spelling the probe would read
+             first ("ALBUM ARTIST" beside ALBUMARTIST) is removed, in a run of its own before
+             the values are set
+    ensures: the copy is probed as any file is; it replaces the file only if its audio id is the
+             one the catalog has for the file and every field reads back as asked
+    ensures: otherwise the copy is removed and the file is byte for byte what it was
+    ensures: a value reaches kid3-cli as a JSON request in plain ASCII
+    ensures: a kind of file not known to read back (anything but flac, mp3, m4a, ogg, oga, opus)
+             is refused before anything is copied
+    -- Why kid3 and not Retag's ffmpeg: ffmpeg writes the container
+    -- afresh and drops an MP3's UFID frame, which is where Picard keeps
+    -- the MusicBrainz recording id. Right for new music, which gets
+    -- every tag anew; wrong for a library file whose genre is being
+    -- fixed.
+    -- Tried 2026-12-31: FLAC, MP3, M4A, Ogg and Opus took a value
+    -- holding both kinds of quote, a backslash, a semicolon, accents
+    -- and Japanese, with the audio hash unchanged and the other tags
+    -- kept; an MP3 kept its UFID frame through an edit; a WAV did not
+    -- read back and is refused; a FLAC with "ALBUM ARTIST" took a new
+    -- album artist and lost the old spelling.
+    -- For the moment an edit takes, the copy is a second audio file
+    -- beside the first, with a dot before its name. An MPD update that
+    -- reads the folder in that moment would index it until its next
+    -- update. Not seen; said because MPD reads dot names.
+    -- Not removable: a spelling kid3 takes for its own name of a frame
+    -- ("TRACK NUMBER"). The read-back decides for such a file.
+}
+
+rule EditIsPutBack {
+    when: POST /v1/undo with a batch's number
+    ensures: a new batch that asks, for every edit the old one applied and that changed something,
+             for the value the file had before, at the place the file is now
+    ensures: it is worked on as any batch is, so a file renamed by the old batch is renamed back
+    -- Tried 2026-12-31: the album edit above, undone, put the tags, the
+    -- row and the file's name back.
+}
+
+-- ---------------------------------------------------------------------
+-- Taking a thing out
+
+rule NothingIsDeleted {
+    ensures: no door has a request that removes a file
+    ensures: taking out is a move to a quarantine folder, and the row that says where the thing
+             was is what /v1/restore moves it back by
+    ensures: a restore whose old place has been taken leaves the thing held and says so
+}
+
+rule MusicIsTakenOut {
+    when: POST /v1/quarantine at the music desk with open wrong marks' numbers
+    ensures: with dry 1, the reply is the files that would go and nothing is asked for
+    ensures: otherwise every file the catalog has read with the mark's audio id is moved to its own
+             path under config.music_quarantine, or under .filebort-quarantine at the top of its
+             root; a name taken there gets a number
+    ensures: before anything is moved there the folder holds a file .mpdignore with the one line
+             `*`, and a folder that cannot be given one takes no file
+    -- The catalog's walk leaves out a name that starts with a dot. MPD
+    -- does not. Tried 2026-12-31 with MPD 0.23.14: a file under
+    -- .filebort-quarantine was indexed and listed like any other; with
+    -- .mpdignore holding `*` in that folder, the next update dropped
+    -- it. The first draft of this rule said the dot was enough. It was
+    -- wrong, and this line is here so it is not believed again.
+    -- A player drops the file from its index at its next update, not
+    -- at the move.
+    ensures: the file's row is gone from the library's point of view at once, and the mark is
+             settled as quarantined
+    ensures: /v1/restore moves a held file back and has the catalog read it on its next pass
+    -- Every file of the sound, because the mark is on the sound: a bad
+    -- rip is as bad under its second name.
+    -- The line in a folder's .checksums stays. The same bytes arriving
+    -- again are then still a duplicate and are not shelved again.
+    -- Tried 2026-12-31: two copies of one rip went and came back; a
+    -- restore onto a name that had been taken stayed held with the
+    -- reason.
+}
+
+rule VideoIsTakenOut {
+    when: POST /v1/quarantine at the video desk with open wrong marks' numbers
+    requires: config.video_quarantine is set
+    ensures: a movie that is the only file of the library in a folder of its own directly under the
+             movie library goes as that folder, with its NFO, pictures and subtitles
+    ensures: any other file goes with the files beside it that carry its name
+    ensures: it is held under the quarantine folder, in a folder named as its library, at the path
+             it had there
+    ensures: the move is a rename; a quarantine folder on another file system than the library
+             is refused with that as the reason, and nothing is copied
+    ensures: every file that was under what moved has the stage `quarantined`, which no stage
+             reads: it is not counted, not renamed again and not swept with the missing
+    ensures: /v1/restore renames it back and gives each file the stage it had
+    -- Tried 2026-12-31: of two copies of a film in one folder, the one
+    -- marked went alone; an episode went with its NFO, subtitle and
+    -- thumbnail; a film alone in its folder went as the folder; all
+    -- three came back to their stages.
+    -- Kodi is not told. Its library drops the item at its next clean.
+}
+
+-- ---------------------------------------------------------------------
+-- A movie assigned by hand
+
+rule AssignByHand {
+    when: POST /v1/assign at the video desk with a file's id and a TMDB number
+    requires: a TMDB key is configured
+    ensures: it is `filebort movie-assign`: TMDB is asked for the movie first, and only a movie it
+             knows is written, as a manual match the resolver never replaces
+    ensures: the reply says whether the match is in the table
+    ensures: /v1/pending lists what waits for this: each movie file with no match, and what TMDB
+             offered for it with each offer's score
+    -- NOT TRIED: the workspace cannot reach TMDB. /v1/pending was tried
+    -- against rows put in by hand.
+}
+
+-- ---------------------------------------------------------------------
+-- The doors
+
+rule TheApiStillOnlyReads {
+    ensures: `filebort music api` has no request that changes a mark, an edit, a file or a row
+    ensures: everything in this file that writes is behind `filebort music desk` or
+             `filebort desk`, each a process, a port and a firewall rule of its own
+}
+
+rule ApiListsValues {
+    when: POST /v1/values at the api: `of` genre, artist, album or year, and a query's genre,
+          artist, album and q lines
+    ensures: every value of that tag among the files those lines pass, with how many files have it
+    -- A page with no MPD to ask needs this to show the library as
+    -- columns. It reads, so it is the api's.
+}
+
+rule ApiListsFilesWithoutATag {
+    when: /v1/query or /v1/values has a `without` line naming genre, artist or album
+    ensures: only files whose tag of that name says nothing pass
+    -- /v1/values counts the files with no value as one line. This is
+    -- how a page lists them, which is where a batch edit is most
+    -- wanted: every file with no genre, chosen and given one.
+    -- Tried 2026-12-31: of seven files one had no genre, and it alone
+    -- was listed.
+}
+
+rule ApiNamesSounds {
+    when: /v1/query has `audio` lines
+    ensures: only files with one of those audio ids pass
+    -- How a page lists what is marked: the marks name sounds.
+}
+
+rule MusicDesk {
+    ensures: GET /v1/desk says `library music`, whether edits are on, the fields, the reasons
+    ensures: one worker does the edits and the moves, a file at a time, from the tables, so work
+             asked before a restart is done after it; a second desk on the same database keeps
+             marks and does no work
+}
+
+rule VideoDeskIsADoor {
+    ensures: GET /v1/desk says `library video`, `edits 0`, whether a movie can be assigned and
+             whether anything can be taken out
+    ensures: /v1/movies, /v1/shows, /v1/episodes list what the renamer's tables hold, and
+             /v1/poster/ID gives the picture in a file's folder or one or two folders up
+}
+
+-- ---------------------------------------------------------------------
+-- The page
+
+rule PageShowsWhatAnswers {
+    when: the page opens
+    ensures: it asks GET /music/v1/desk and GET /video/v1/desk
+    ensures: it shows Music if the first answers, Movies and TV if the second does, and says which
+             did not answer
+    ensures: a control for something a door says it cannot do (edits 0, quarantine 0, assign 0)
+             is not drawn
+}
+
+rule PageIsOneAppForEveryKind {
+    ensures: music is browsed by genre, artist and album columns over a track list; movies as a
+             list of files; TV as shows and then a show's episodes
+    ensures: in every list a row is chosen with a click, a tap or Enter, any number at once, and
+             what is chosen can be marked a favorite, marked wrong with a reason and a note, or
+             given a label
+    ensures: Review lists what waits for a person from both libraries: movie files to place, with
+             the resolver's offers as buttons; open wrong marks, each with fixed, dismiss and,
+             where the door allows, take out; and what is held, each with put back
+    ensures: taking out first shows what would go (dry 1) and moves nothing until that is agreed
+}
+
+rule PageEditsTags {
+    when: tracks are chosen in Music and the music desk says edits 1
+    ensures: each field shows the value the chosen tracks share, or that they differ
+    ensures: only a field the person changed is sent, to every chosen track
+    ensures: the batch is watched until nothing of it is asked, then said: how many applied, how
+             many failed and why, and which files moved; and it can be undone from there
+}
+
+rule PageWorksFromACouch {
+    ensures: every control is a button, an input or a row that takes the focus and answers Enter
+    ensures: a row chosen is not drawn again: its class and its marks follow the state, so the
+             focus stays on it
+    ensures: text and targets are sized for a television across a room, and the layout is one
+             column on a narrow screen
+    -- Tried 2026-12-31 in headless Chrome: a row given the focus and
+    -- Enter was chosen and still had the focus.
+    -- NOT TRIED on an Android TV. How a remote's arrows move the focus
+    -- is the TV browser's own doing.
+}
+
+rule PageIsOnlyItsModel {
+    ensures: what the page does is Desk.Model.update: what happened and the state in, the state
+             and what to ask a door out. It touches no browser.
+    ensures: a reply to a list asked for before the list was asked for again is dropped
+    ensures: test/ModelSpec.purs tries update's rules under node in the build, and a case that
+             fails stops the build
+    -- 31 cases on 2026-12-31, compiled with purs 0.15.16 from the 82
+    -- packages spago.lock names and no others.
+}
+
+-- ---------------------------------------------------------------------
+-- Tried as a whole, 2026-12-31, in the workspace
+--
+-- The page, bundled as default.nix bundles it, served beside the three
+-- doors (a stand-in for nginx passing the three paths on), driven in
+-- headless Chrome against PostgreSQL 16, kid3 3.9.5 and real files:
+--
+--   * the three files of the genre "music" chosen with a click and a
+--     shift-click, given the genre Hard Bop: two written, the WAV
+--     refused with its reason, the genre column showing Hard Bop 2;
+--     Undo put "music 3" back
+--   * a track made a favorite, marked a bad copy with a note, and
+--     labelled, from the page; the Favorites filter then listed it
+--   * a movie marked wrong with the space bar and the sheet; under
+--     Review, its dry run named the one file that would go, it went,
+--     and Put back returned it
+--   * a show opened to its episodes
+--
+-- NOT TRIED: `nix build .#filebort-desk` itself (the workspace cannot
+-- reach the registry's tarballs or a binary cache; the same compiler
+-- release and the same commands were run by hand); the module on a
+-- machine, so nginx, the units' sandboxes and the firewall rule; kid3
+-- as nixpkgs builds it; a library of a real size.
