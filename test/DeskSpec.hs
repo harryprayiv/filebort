@@ -177,13 +177,21 @@ spec = do
       ("scale='min(1920,iw)':-2" `elem` stillArgs "/m/a.mkv" 1 False True) `shouldBe` True
     it "decodes on to the second itself when told to, for the stretch after the last keyframe" $
       take 6 (stillArgs "/m/a.mkv" 39 True False) `shouldBe` [ "-nostdin", "-loglevel", "error", "-ss", "39.0", "-i" ]
-  describe "a file changing queue" $ do
-    it "keeps its folder's name and its own under the other queue" $
-      requeued "/q/tv" "/q/movies" "/q/tv/Mini.Series.2019/Part1.mkv" `shouldBe` Just "/q/movies/Mini.Series.2019/Part1.mkv"
-    it "goes directly under the other queue when it lay directly under its own" $
-      requeued "/q/movies" "/q/tv" "/q/movies/odd.mkv" `shouldBe` Just "/q/tv/odd.mkv"
+  describe "a file put in a queue" $ do
+    let queues = [ "/q/movies", "/q/tv" ]
+    it "keeps its folder's name and its own under the queue" $
+      requeued queues "/q/movies" "/q/tv/Mini.Series.2019/Part1.mkv" `shouldBe` "/q/movies/Mini.Series.2019/Part1.mkv"
+    it "goes directly under the queue when it lay directly under one" $
+      requeued queues "/q/tv" "/q/movies/odd.mkv" `shouldBe` "/q/tv/odd.mkv"
     it "takes only its nearest folder from a deeper place" $
-      requeued "/q/tv" "/q/movies" "/q/tv/a/b/c.mkv" `shouldBe` Just "/q/movies/b/c.mkv"
-    it "is not moved from anywhere but the queue it is said to leave" $ do
-      requeued "/q/tv" "/q/movies" "/lib/TV/Show/s.mkv" `shouldBe` Nothing
-      requeued "/q/tv" "/q/movies" "/q/tv2/x.mkv" `shouldBe` Nothing
+      requeued queues "/q/movies" "/q/tv/a/b/c.mkv" `shouldBe` "/q/movies/b/c.mkv"
+    it "comes back from the library, or from quarantine, under the folder it was named into" $ do
+      requeued queues "/q/movies" "/lib/Movies/Heat (1995) ~AB12/Heat (1995) ~AB12.mkv" `shouldBe` "/q/movies/Heat (1995) ~AB12/Heat (1995) ~AB12.mkv"
+      requeued queues "/q/tv" "/lib/.held/TV/Show/Season 02/e.mkv" `shouldBe` "/q/tv/Season 02/e.mkv"
+  describe "one movie or show asked for by its TMDB number" $
+    it "is read as one line, as a search's answers are" $
+      searchRows "movie" "{\"id\":949,\"title\":\"Heat\",\"original_title\":\"Heat\",\"release_date\":\"1995-12-15\",\"overview\":\"x\",\"poster_path\":\"/h.jpg\"}"
+        `shouldBe` Right [ [ Just "949", Just "Heat", Just "Heat", Just "1995-12-15", Just "x", Just "/h.jpg" ] ]
+  describe "kinds of file whose tags are written" $
+    it "takes Monkey's Audio and WavPack, and still not WAV" $ do
+      map writable [ "a/b.ape", "a/b.WV", "a/b.wav" ] `shouldBe` [ True, True, False ]

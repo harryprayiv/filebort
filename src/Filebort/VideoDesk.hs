@@ -202,6 +202,8 @@ data VideoDesk = VideoDesk
   -- ^ the movie library's root
   , vTv :: !FilePath
   -- ^ the TV library's root
+  , vBuffer :: !FilePath
+  -- ^ where a movie is named before it is moved to the library
   , vQuarantine :: !(Maybe FilePath)
   , vTmdb :: !(Maybe Asking)
   -- ^ the renamer's own store and TMDB, when a TMDB key is there
@@ -228,7 +230,7 @@ schema =
     \ held_at text not null,\
     \ companions text not null default '',\
     \ was_stage text not null,\
-    \ state text not null check (state in ('held', 'restored', 'failed')),\
+    \ state text not null check (state in ('held', 'restored', 'failed', 'requeued')),\
     \ error text,\
     \ at timestamptz not null default now(),\
     \ done_at timestamptz)"
@@ -237,6 +239,13 @@ schema =
 prepare :: Db -> IO ()
 prepare db = do
   mapM_ (exec db) schema
+  -- `requeued`: a held file that was said again and sent back to a
+  -- queue. The table may have been made before that state was known.
+  exec db "alter table desk_quarantined drop constraint if exists desk_quarantined_state_check"
+  exec db "alter table desk_quarantined add constraint desk_quarantined_state_check check (state in ('held', 'restored', 'failed', 'requeued'))"
+  -- Rows held before a held file's path was kept (PathIsWhereTheFileIs)
+  -- still say the library. Once put right, this finds nothing.
+  exec db "update files f set original_path = q.held_at || substring(f.original_path from length(q.was) + 1) from desk_quarantined q where q.state = 'held' and f.stage = 'quarantined' and (f.original_path = q.was or left(f.original_path, length(q.was) + 1) = q.was || '/')"
   Marks.prepare db
   exec db "create temporary table if not exists vdesk_ask (word text, kind text, n bigint)"
   exec db "create temporary table if not exists vdesk_put (mark bigint, file_id bigint, was text, held_at text, companions text, was_stage text, error text)"
@@ -319,6 +328,9 @@ searchRows kind body = case Json.parse body of
         found = case (Json.at [ "results" ] doc, Json.at [ if kind == "tv" then "tv_results" else "movie_results" ] doc) of
           (Just (Array rs), _) -> Just rs
           (_, Just (Array rs)) -> Just rs
+          -- One movie or show asked for by its number: the answer is
+          -- the thing itself.
+          _ | Just _ <- Json.at [ "id" ] doc >>= Json.number -> Just [ doc ]
           _ -> Nothing
      in maybe (Left "TMDB's answer has no results") (Right . mapMaybe one) found
   where
@@ -392,21 +404,23 @@ route v held stills r body = case (target r, method r) of
     | t == "/v1/pending" -> answering tsv (`rows` pendingStatement)
     | t == "/v1/assign" -> case (numbers "file", numbers "tmdb") of
         (file : _, movie : _) -> tmdbWork $ \cfg store raw ->
-          either (\why -> plain 400 (text why <> "\n")) (const (plain 200 "ok\n")) <$> sayMovie cfg store raw file movie
+          either (\why -> plain 400 (text why <> "\n")) (const (plain 200 "ok\n")) <$> sentBack store [ file ] (sayMovie cfg store raw file movie)
         _ -> refuse "a line of file and its id, and a line of tmdb and the movie's number"
     | t == "/v1/assign-episode" -> case (numbers "file", numbers "show", numbers0 "season", numbers0 "episode") of
         (file : _, ident : _, season : _, eps@(_ : _)) -> tmdbWork $ \cfg store raw ->
-          either (\why -> plain 400 (text why <> "\n")) (const (plain 200 "ok\n")) <$> assignEpisode cfg store raw file ident season eps
+          either (\why -> plain 400 (text why <> "\n")) (const (plain 200 "ok\n")) <$> sentBack store [ file ] (assignEpisode cfg store raw file ident season eps)
         _ -> refuse "a line each of file, show and season, and a line of episode for each episode the file holds"
     | t == "/v1/assign-show" -> case (numbers "show", numbers "file") of
         (ident : _, files@(_ : _)) -> tmdbWork $ \cfg store raw ->
-          tsv . map (\(file, said) -> [ Just (B.pack (show file)), either (const Nothing) (Just . text) said, either (Just . text) (const Nothing) said ]) <$> assignShow cfg store raw ident (take 500 files)
+          tsv . map (\(file, said) -> [ Just (B.pack (show file)), either (const Nothing) (Just . text) said, either (Just . text) (const Nothing) said ]) <$> sentBack store (take 500 files) (assignShow cfg store raw ident (take 500 files))
         _ -> refuse "a line of show and its TMDB number, and a line of file for each file"
     | t == "/v1/pending-episodes" ->
-        answering tsv (`rows` "select f.file_id, f.original_name, substring(f.original_path from '([^/]+)/[^/]+$'), f.hint_title, f.hint_year from files f left join episode_associations a on a.file_id = f.file_id where a.file_id is null and f.media_kind = 'episode' and f.stage = 'staging' order by f.original_path limit 2000")
+        answering tsv (`rows` "select f.file_id, f.original_name, substring(f.original_path from '([^/]+)/[^/]+$'), f.hint_title, f.hint_year, f.hint_show_tmdb_id, s.name from files f left join episode_associations a on a.file_id = f.file_id left join shows s on s.tmdb_show_id = f.hint_show_tmdb_id where a.file_id is null and f.media_kind = 'episode' and f.stage = 'staging' order by f.original_path limit 2000")
     | t == "/v1/search" -> case (word "kind", word "q", word "imdb") of
         (kind, q, imdb)
           | kind `notElem` [ "movie", "tv" ] -> refuse "a line of kind: movie or tv"
+          -- A TMDB number: that one movie or show, as TMDB holds it.
+          | (ident : _) <- numbers "tmdb" -> tmdbWork $ \_ store raw -> answered kind <$> (if kind == "movie" then rMovie else rShow) (Store.cached store raw) ident
           | not (B.null imdb) ->
               if B.take 2 imdb == "tt" && B.length imdb < 16 && B.all (`elem` ['0' .. '9']) (B.drop 2 imdb) && B.length imdb > 2
                 -- TMDB itself, not the store in front of it: for an id it
@@ -430,7 +444,7 @@ route v held stills r body = case (target r, method r) of
     | t == "/v1/restore" -> case numbers "id" of
         [] -> refuse "say which: a line of id and a number from /v1/quarantined"
         ids -> answering tsv (putBack ids)
-    | t == "/v1/quarantined" -> answering tsv (`rows` "select id, mark, file_id, was, held_at, state, error, extract(epoch from coalesce(done_at, at))::bigint from desk_quarantined where state <> 'restored' order by id desc limit 2000")
+    | t == "/v1/quarantined" -> answering tsv (`rows` "select id, mark, file_id, was, held_at, state, error, extract(epoch from coalesce(done_at, at))::bigint from desk_quarantined where state in ('held', 'failed') order by id desc limit 2000")
   (t, _) | t `elem` known -> pure (plain 405 "POST only, but for GET /v1/desk and /v1/poster\n")
   _ -> pure (plain 404 "no such thing here\n")
   where
@@ -441,6 +455,18 @@ route v held stills r body = case (target r, method r) of
     -- A season can be 0: the specials.
     numbers0 name = [ n | (k, val) <- pairs, k == name, Just (n, rest) <- [ B.readInt val ], B.null rest, n >= 0, n < 100000000 ]
     answered kind = either (\why -> plain 503 (text why <> "\n")) (either (\why -> plain 503 (text why <> "\n")) tsv . searchRows kind)
+    -- Files said again: each that was not waiting has been sent back
+    -- to a queue by what ran, and what it left behind is seen to.
+    sentBack :: Store -> [Int] -> IO a -> IO a
+    sentBack store files act = do
+      before <- mapM (Store.fileKind store) files
+      done <- act
+      forM_ (zip files before) $ \(file, was) -> do
+        now <- Store.fileKind store file
+        case (was, now) of
+          (Just (_, stage, _, path), Just (_, "staging", _, at)) | stage /= "staging" && at /= path -> leftBehind v held file stage (T.unpack path)
+          _ -> pure ()
+      pure done
     -- Work with the renamer's store and TMDB. What goes wrong in it
     -- (TMDB not reached, the store not opened) is the reply.
     tmdbWork :: (Config -> Store -> Raw -> IO ByteString) -> IO ByteString
@@ -508,7 +534,7 @@ route v held stills r body = case (target r, method r) of
       \ left join episodes p on p.tmdb_show_id = e.tmdb_show_id and p.season = e.season and p.episode = e.episode, vdesk_ask o where e.file_id = o.n\
       \ ) whole order by o1, o2"
     still n at small = do
-      found <- withDb v held (\db -> ask db "" "" n >> rows db "select f.original_path, f.duration_sec::text from files f, vdesk_ask o where f.file_id = o.n and f.stage not in ('missing', 'quarantined')")
+      found <- withDb v held (\db -> ask db "" "" n >> rows db "select f.original_path, f.duration_sec::text from files f, vdesk_ask o where f.file_id = o.n and f.stage <> 'missing'")
       case found of
         Right [ [ Just path, Just long ] ] | [ (seconds, "") ] <- reads (B.unpack long) :: [(Double, String)], seconds > 0 -> do
           there <- doesFileExist (untext path)
@@ -546,6 +572,35 @@ route v held stills r body = case (target r, method r) of
       ok <- doesFileExist p
       small <- if ok then either (const False) (< 8000000) <$> tryIO (getFileSize p) else pure False
       if small then pure (Just p) else firstThat rest
+
+-- | A file that was in the library, named in the buffer, or held in
+-- quarantine has been sent back to a queue to be named again. What it
+-- left is of the name it had: its NFO, its pictures, and its folder if
+-- that was the movie's own and no other file of the library is in it.
+-- That goes to the quarantine folder, since nothing is deleted here;
+-- with no quarantine folder it stays, and the journal says so. A file
+-- that was held is no longer listed as held.
+leftBehind :: VideoDesk -> Held -> Int -> T.Text -> FilePath -> IO ()
+leftBehind v held file stage old = do
+  let folder = parentOf old
+      asking :: Db -> FilePath -> Int -> IO ()
+      asking db w n = exec db "truncate vdesk_ask" >> copyIn db "vdesk_ask (word, kind, n)" [ [ Just (text w), Just "", Just (B.pack (show n)) ] ]
+  _ <- withDb v held (\db -> asking db "" file >> exec db "update desk_quarantined q set state = 'requeued', done_at = now() from vdesk_ask o where q.state = 'held' and q.file_id = o.n")
+  when (stage `elem` [ "library", "buffer" ]) $ case vQuarantine v of
+    Nothing -> say ("desk: file " <> show file <> " was sent back to be named again; what it left in " <> folder <> " stays there, since no quarantine folder is configured")
+    Just q -> do
+      others <- withDb v held (\db -> asking db folder 0 >> rows db "select count(*) from files f, vdesk_ask o where f.stage in ('library', 'buffer') and left(f.original_path, length(o.word) + 1) = o.word || '/'")
+      let own = parentOf folder `elem` [ vMovies v, vBuffer v ] && others == Right [ [ Just "0" ] ]
+          to = heldPath [ vMovies v, vTv v ] q
+          carry from = do
+            taken <- doesPathExist (to from)
+            moved <- if taken then pure (Left "something is already held under that name") else tryIO (createDirectoryIfMissing True (parentOf (to from)) >> renamePath from (to from))
+            either (\why -> say ("desk: left behind: " <> from <> ": " <> why)) pure moved
+      if own
+        then carry folder
+        else do
+          names <- either (const []) id <$> tryIO (listDirectory folder)
+          mapM_ (\name -> carry (folder <> "/" <> name)) (sidecars (nameOf old) names)
 
 -- | Take out what the marks named. The reply is a line for each: the
 -- mark, the file's id, where it was, where it is held or would be, and
@@ -589,7 +644,8 @@ takeOut v quarantine dry ids db = do
     exec db "insert into desk_quarantined (mark, file_id, was, held_at, companions, was_stage, state, error, done_at) select mark, file_id, was, held_at, companions, was_stage, case when error is null then 'held' else 'failed' end, error, now() from vdesk_put"
     -- Every file that was under what moved, not only the one marked:
     -- two copies of a movie can share its folder.
-    exec db "update files f set stage = 'quarantined' from vdesk_put p where p.error is null and f.stage not in ('missing', 'quarantined') and (f.original_path = p.was or left(f.original_path, length(p.was) + 1) = p.was || '/')"
+    -- The row says where the file is now (PathIsWhereTheFileIs).
+    exec db "update files f set stage = 'quarantined', original_path = p.held_at || substring(f.original_path from length(p.was) + 1) from vdesk_put p where p.error is null and f.stage not in ('missing', 'quarantined') and (f.original_path = p.was or left(f.original_path, length(p.was) + 1) = p.was || '/')"
     exec db "update marks set settled_at = now(), settled_how = 'quarantined' where settled_at is null and id in (select mark from vdesk_put where error is null)"
     exec db "commit"
   pure [ [ mark, file, was, held, why ] | [ mark, file, was, held, _, _, why ] <- done ]
@@ -632,7 +688,7 @@ putBack ids db = do
   exec db "truncate vdesk_put"
   copyIn db "vdesk_put (mark, error)" (filter (not . null) done)
   exec db "begin"
-  exec db "update files f set stage = q.was_stage from desk_quarantined q join vdesk_put p on p.mark = q.id where p.error is null and f.stage = 'quarantined' and (f.original_path = q.was or left(f.original_path, length(q.was) + 1) = q.was || '/')"
+  exec db "update files f set stage = q.was_stage, original_path = q.was || substring(f.original_path from length(q.held_at) + 1) from desk_quarantined q join vdesk_put p on p.mark = q.id where p.error is null and f.stage = 'quarantined' and (f.original_path = q.held_at or left(f.original_path, length(q.held_at) + 1) = q.held_at || '/')"
   exec db "update marks set settled_how = 'restored' where settled_how = 'quarantined' and id in (select q.mark from desk_quarantined q join vdesk_put p on p.mark = q.id where p.error is null)"
   exec db "update desk_quarantined q set state = 'restored', error = null, done_at = now() from vdesk_put p where p.mark = q.id and p.error is null"
   exec db "update desk_quarantined q set error = p.error from vdesk_put p where p.mark = q.id and p.error is not null"

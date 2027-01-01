@@ -7,6 +7,7 @@ module ModelSpec (main) where
 import Prelude
 
 import Data.Array (length)
+import Data.Array as Data.Array
 import Data.Either (Either(..))
 import Data.Foldable (foldl)
 import Data.Maybe (Maybe(..))
@@ -166,6 +167,19 @@ main = do
     (map (\x -> length x.found) (fst (update (SayKind "episode") (fst (update (GotFound "9" (desk "777\tMystery Movie\t\t2019-05-01\t\t\n")) shown)))).detail == Just 0)
   check "a show said for a folder is said for the waiting files of that folder and no others"
     (asked (snd (update AssignFolder withShow)) == [ "POST video/v1/assign-show show\t10\nfile\t10\nfile\t11\n" ])
+
+  -- Said again from anywhere, the show for chosen files, the console.
+  check "a number alone in the box is looked for as a TMDB number" (asked (snd (update Find (fst (update (TypeFind "949") shown)))) == [ "POST video/v1/search kind\tmovie\ntmdb\t949\n" ])
+  let reviewing = after [ Go ReviewTab, GotWaiting (desk "10\ta.mkv\tSev\t\\N\t\\N\t\\N\t\\N\n11\tsev finale.mkv\tSev\t\\N\t\\N\t10\tSeverance\n12\tother.mkv\tElse\t\\N\t\\N\t\\N\t\\N\n") ] able
+  check "a waiting file shows the show that was said for it" (map _.hintName reviewing.waiting == [ "", "Severance", "" ])
+  let some = after [ Toggle "12" false, OpenFile "11", GotFile "11" (desk episode), PickShow { tmdb: "10", title: "Severance", original: "", date: "", overview: "", poster: "" } ] reviewing
+  check "with files chosen under Review the show is said for those, and the one on show"
+    (asked (snd (update AssignFolder some)) == [ "POST video/v1/assign-show show\t10\nfile\t12\nfile\t11\n" ])
+  let told = fst (update (GotFolder (desk "12\t\\N\tno season and episode\n11\tSeverance S2 E4\t\\N\n")) some)
+  check "each file's answer is a line in the console, and what was chosen is let go"
+    (told.picked == [] && Data.Array.take 3 told.log == [ "1 placed. 1 keep the show as a hint and need their season and episode said.", "File 11: Severance S2 E4", "File 12: no season and episode" ])
+  check "what the page says is kept, newest first" (Data.Array.take 1 (fst (update (Favorite true) (fst (update (Marked "Marked as a favorite." (desk "")) shown)))).log == [ "Marked as a favorite." ])
+  check "the console opens and closes" ((fst (update ToggleConsole shown)).console && not (fst (update ToggleConsole (fst (update ToggleConsole shown)))).console)
 
   -- Taking out.
   let review = after [ Go ReviewTab ] both

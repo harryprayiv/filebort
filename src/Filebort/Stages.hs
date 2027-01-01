@@ -36,7 +36,7 @@ module Filebort.Stages
   , sayMovie
   , requeued
   , sidecars
-  , waiting
+  , placeable
   , resolveMovies
   , resolveEpisodes
   , renameMovies
@@ -53,7 +53,8 @@ module Filebort.Stages
 import Control.Monad (forM, forM_, unless, void, when)
 import Data.ByteString qualified as BS
 import Data.IORef
-import Data.List (isInfixOf, isPrefixOf, sortOn)
+import Data.Char (toLower)
+import Data.List (isInfixOf, isPrefixOf, isSuffixOf, sortOn)
 import Data.Maybe (listToMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -168,24 +169,24 @@ assignMovie cfg store raw file tmdb = do
     Left _ -> cSay cfg ("[assign] REFUSED: tmdb:" <> show tmdb <> " details fetch failed, nothing written")
     Right _ -> Store.assignManually store file tmdb >> cSay cfg ("[assign] file " <> show file <> " -> tmdb:" <> show tmdb <> " (manual, confidence 100)")
 
--- | Why a match cannot be said by hand of this file, or its name and
--- path when it can: the file has to be one that is still waiting. Only
--- the rename stage names a file, and it names files that are waiting;
--- a match said of a file already put away would change the database
--- and leave the file's name behind.
+-- | Why a match cannot be said by hand of this file, or where it has
+-- got to, its name and its path when it can. Any file the database
+-- holds can be said again, wherever it is: waiting, named and not yet
+-- moved, in the library, or held in quarantine (requeue sends it back
+-- to be named again). Only a file the database calls missing cannot.
 --
 -- What the renamer read the file as is not asked. It reads a kind from
 -- the queue a file arrived in, and TMDB files some mini series as one
 -- movie and some films as a show: which it is, is the person's to say
 -- (sayMovie, assignEpisode).
-waiting :: Store -> Int -> IO (Either String (Text, Text))
-waiting store file = do
+placeable :: Store -> Int -> IO (Either String (Text, Text, Text))
+placeable store file = do
   known <- Store.fileKind store file
   pure $ case known of
     Nothing -> Left ("there is no file " <> show file)
     Just (_, stage, name, path)
-      | stage /= "staging" -> Left ("file " <> show file <> " is already put away (" <> u stage <> "); its name would not follow")
-      | otherwise -> Right (name, path)
+      | stage == "missing" -> Left ("file " <> show file <> " is not where the database says, so it cannot be named")
+      | otherwise -> Right (stage, name, path)
 
 -- | The names in a folder that go with a video file when it is moved
 -- by itself: those that start with its name without the ending,
@@ -198,71 +199,82 @@ sidecars video names = [ name | name <- names, name /= video, (stem <> ".") `isP
       (_, _ : mets) | not (null mets) -> reverse mets
       _ -> video
 
--- | Where a file goes when it changes queue: the same folder name and
--- file name under the other queue's root, or directly under the root
--- for a file that lay directly under its own. Nothing for a file that
--- is not under the queue it is said to leave.
-requeued :: FilePath -> FilePath -> FilePath -> Maybe FilePath
-requeued from to path
-  | not ((from <> "/") `isPrefixOf` path) = Nothing
-  | parentOf path == from = Just (to <> "/" <> baseOf path)
-  | otherwise = Just (to <> "/" <> baseOf (parentOf path) <> "/" <> baseOf path)
+-- | Whether a name is a subtitle's, by its ending.
+subtitle :: FilePath -> Bool
+subtitle name = any (`isSuffixOf` map toLower name) [ ".srt", ".ass", ".ssa", ".sub", ".idx", ".vtt", ".sup", ".smi" ]
 
--- | Move a waiting file to the queue of the kind a person has said it
--- is, if it is in the other one. The rename stages take only files
+-- | Where a file goes when it is put in a queue: under its folder's
+-- name and its own, or directly under the queue for a file that lay
+-- directly under one of the queues.
+requeued :: [FilePath] -> FilePath -> FilePath -> FilePath
+requeued queues to path
+  | parentOf path `elem` queues = to <> "/" <> baseOf path
+  | otherwise = to <> "/" <> baseOf (parentOf path) <> "/" <> baseOf path
+
+-- | Put a file in the queue of the kind a person has said it is, to be
+-- named there at the next run. The rename stages take only files
 -- under their own queue (they skip any other as "outside root"), so a
 -- file said to be a movie has to lie in the movie queue to be named as
--- one. The move is a rename, with the files beside it that carry its
--- name; across file systems it is refused. The path it has afterwards.
-requeue :: Config -> Store -> Bool -> Int -> FilePath -> IO (Either String FilePath)
-requeue cfg store toMovies file path
-  | (to <> "/") `isPrefixOf` path = pure (Right path)
-  | otherwise = case requeued from to path of
-      Nothing -> pure (Left ("file " <> show file <> " is in neither queue (" <> path <> ")"))
-      Just target -> do
-        taken <- doesPathExist target
-        if taken
-          then pure (Left ("a file of that name is already in the other queue: " <> target))
-          else do
-            beside <- either (const []) (sidecars (baseOf path)) <$> tryIO (listDirectory (parentOf path))
-            moved <- tryIO (createDirectoryIfMissing True (parentOf target) >> renameFile path target)
-            case moved of
-              Left why
-                | acrossMounts why -> pure (Left "the two queues are on different file systems, and a file is not copied between them here")
-                | otherwise -> pure (Left why)
-              Right () -> do
-                forM_ beside $ \name -> tryIO (renameFile (parentOf path <> "/" <> name) (parentOf target <> "/" <> name))
-                -- The folder it leaves, if that left it empty.
-                when (parentOf path /= from) (void (tryIO (removeDirectory (parentOf path))))
-                written <- tryIO (Store.movedQueue store file (T.pack path) (T.pack target))
-                case written of
-                  Right () -> do
-                    cSay cfg ("[assign] file " <> show file <> " moved to the " <> (if toMovies then "movie" else "TV") <> " queue: " <> target)
-                    pure (Right target)
-                  Left why -> do
-                    -- The row did not follow: the file goes back.
-                    _ <- tryIO (createDirectoryIfMissing True (parentOf path) >> renameFile target path)
-                    pure (Left why)
+-- one; and a file already named, in the library or held in quarantine,
+-- has to go back to a queue to be named again. The move is a rename;
+-- across file systems it is refused. A waiting file takes every file
+-- beside it that carries its name. A file from anywhere else takes its
+-- subtitles only: its NFO and pictures are of the name it is losing,
+-- and are left for whoever sent it (the desk moves them to quarantine).
+-- The row follows, waiting, with what is kept of its probe. The path
+-- it has afterwards.
+requeue :: Config -> Store -> Bool -> Int -> Text -> FilePath -> IO (Either String FilePath)
+requeue cfg store toMovies file stage path
+  | stage == "staging" && (to <> "/") `isPrefixOf` path = pure (Right path)
+  | otherwise = do
+      let target = requeued [ cIntake cfg, cTvIntake cfg ] to path
+      there <- doesFileExist path
+      taken <- doesPathExist target
+      if not there
+        then pure (Left ("file " <> show file <> " is not at " <> path))
+        else
+          if taken
+            then pure (Left ("a file of that name is already in the " <> queue <> " queue: " <> target))
+            else do
+              beside <- either (const []) (filter (\name -> stage == "staging" || subtitle name) . sidecars (baseOf path)) <$> tryIO (listDirectory (parentOf path))
+              moved <- tryIO (createDirectoryIfMissing True (parentOf target) >> renameFile path target)
+              case moved of
+                Left why
+                  | acrossMounts why -> pure (Left ("the " <> queue <> " queue is on another file system than the file, and a file is not copied there here"))
+                  | otherwise -> pure (Left why)
+                Right () -> do
+                  forM_ beside $ \name -> tryIO (renameFile (parentOf path <> "/" <> name) (parentOf target <> "/" <> name))
+                  -- The queue folder it leaves, if that left it empty.
+                  when (stage == "staging" && parentOf path `notElem` [ cIntake cfg, cTvIntake cfg ]) (void (tryIO (removeDirectory (parentOf path))))
+                  written <- tryIO (Store.movedQueue store file (T.pack path) (T.pack target))
+                  case written of
+                    Right () -> do
+                      cSay cfg ("[assign] file " <> show file <> " put in the " <> queue <> " queue: " <> target)
+                      pure (Right target)
+                    Left why -> do
+                      -- The row did not follow: the file goes back.
+                      _ <- tryIO (renameFile target path)
+                      pure (Left why)
   where
-    (from, to) = if toMovies then (cTvIntake cfg, cIntake cfg) else (cIntake cfg, cTvIntake cfg)
+    to = if toMovies then cIntake cfg else cTvIntake cfg
+    queue = if toMovies then "movie" else "TV" :: String
 
--- | Say by hand which movie a waiting file is, whichever queue it came
--- in by (the desk's /v1/assign). The movie has to be one TMDB knows.
--- A file read as an episode becomes a movie and is moved to the movie
--- queue (requeue), where the movie rename stage names it at its next
--- run.
+-- | Say by hand which movie a file is, wherever it is and whatever it
+-- was read as (the desk's /v1/assign). The movie has to be one TMDB
+-- knows. The file is put in the movie queue (requeue), where the movie
+-- rename stage names it at its next run.
 sayMovie :: Config -> Store -> Raw -> Int -> Int -> IO (Either String ())
 sayMovie cfg store raw file tmdb = do
   let refuse why = cSay cfg ("[assign] REFUSED: " <> why <> ", nothing written") >> pure (Left why)
-  can <- waiting store file
+  can <- placeable store file
   case can of
     Left why -> refuse why
-    Right (_, path) -> do
+    Right (stage, _, path) -> do
       known <- movieDetails (apiFrom (Store.cached store raw)) tmdb
       case known of
         Left why -> refuse ("TMDB has no movie " <> show tmdb <> " (" <> why <> ")")
         Right _ -> do
-          placed <- requeue cfg store True file (u path)
+          placed <- requeue cfg store True file stage (u path)
           case placed of
             Left why -> refuse why
             Right _ -> do
@@ -280,10 +292,10 @@ assignEpisode :: Config -> Store -> Raw -> Int -> Int -> Int -> [Int] -> IO (Eit
 assignEpisode cfg store raw file ident season eps = do
   let api = apiFrom (Store.cached store raw)
       refuse why = cSay cfg ("[tv-assign] REFUSED: " <> why <> ", nothing written") >> pure (Left why)
-  can <- waiting store file
+  can <- placeable store file
   case can of
     Left why -> refuse why
-    Right (_, path)
+    Right (stage, _, path)
       | null eps -> refuse "no episode was named"
       | otherwise -> do
           details <- showDetails api ident
@@ -300,7 +312,7 @@ assignEpisode cfg store raw file ident season eps = do
                 Left why -> refuse ("TMDB has no season " <> show season <> " of " <> u (sName series) <> " (" <> why <> ")")
                 Right known -> case [ e | e <- eps, e `notElem` map fst known ] of
                   [] -> do
-                    placed <- requeue cfg store False file (u path)
+                    placed <- requeue cfg store False file stage (u path)
                     case placed of
                       Left why -> refuse why
                       Right _ -> do
@@ -318,10 +330,16 @@ assignShow :: Config -> Store -> Raw -> Int -> [Int] -> IO [(Int, Either String 
 assignShow cfg store raw ident files = do
   let api = apiFrom (Store.cached store raw)
   forM files $ \file -> do
-    can <- waiting store file
-    said <- case can of
+    can <- placeable store file
+    -- Whatever its episode turns out to be, the file is of this show:
+    -- it goes to the TV queue with the show as its hint.
+    queued <- case can of
+      Left why -> pure (Left why)
+      Right (stage, name, path) -> fmap (\at -> (name, T.pack at)) <$> requeue cfg store False file stage (u path)
+    said <- case queued of
       Left why -> pure (Left why)
       Right (name, path) -> do
+        Store.sayShow store file ident
         let resolve = resolveEpisode api name path (ShowHint Nothing Nothing (Just ident) Nothing)
         first <- resolve
         -- As in assignEpisode: a kept season may be older than the episode.
@@ -330,13 +348,9 @@ assignShow cfg store raw ident files = do
           _ -> pure first
         case outcome of
           EpisodeResolved found job _ _ -> do
-            placed <- requeue cfg store False file (u path)
-            case placed of
-              Left why -> pure (Left why)
-              Right _ -> do
-                Store.sayEpisode store file found (jSeason job) (map fst (jEpisodes job))
-                pure (Right (u (jShow job) <> " S" <> show (jSeason job) <> " E" <> u (T.intercalate "," (map (T.pack . show . fst) (jEpisodes job)))))
-          NoEpisodeRef -> pure (Left "no season and episode in its name")
+            Store.sayEpisode store file found (jSeason job) (map fst (jEpisodes job))
+            pure (Right (u (jShow job) <> " S" <> show (jSeason job) <> " E" <> u (T.intercalate "," (map (T.pack . show . fst) (jEpisodes job)))))
+          NoEpisodeRef -> pure (Left "the show is kept as its hint; its name has no season and episode, so say which episode it is")
           NoShowHint -> pure (Left "no show")
           NoShowMatch why -> pure (Left why)
           ShowDetailsFailed _ why -> pure (Left ("TMDB has no such show (" <> why <> ")"))

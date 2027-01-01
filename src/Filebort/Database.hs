@@ -32,6 +32,7 @@ module Filebort.Database
   , sayMovie
   , movedQueue
   , sayEpisode
+  , sayShow
   , forgetSeason
   , EpisodeRow (..)
   , unresolvedEpisodes
@@ -259,9 +260,22 @@ sayEpisode store@(Store db) file ident season eps = atomically store $ do
 -- whole file again to find what is already known.
 movedQueue :: Store -> Int -> Text -> Text -> IO ()
 movedQueue store@(Store db) file from to = atomically store $ do
-  run db [ n file, t from, t to ] "UPDATE files f SET original_path = c3 FROM _in WHERE f.file_id = c1::bigint"
+  -- Waiting, wherever it came from: a file sent back from the library
+  -- or from quarantine is the rename stage's to name again.
+  run db [ n file, t from, t to ] "UPDATE files f SET original_path = c3, stage = 'staging' FROM _in WHERE f.file_id = c1::bigint"
   Psql.exec db "DELETE FROM probe_cache USING _in WHERE original_path = c3"
   Psql.exec db "UPDATE probe_cache p SET original_path = c3 FROM _in WHERE p.original_path = c2"
+
+-- | A person has said a file is of this show without saying which
+-- episode: it is an episode from here on, any movie it was matched to
+-- or offered is forgotten, and the show is its hint, which is what an
+-- NFO beside it would have given. tv-resolve reads the hint at every
+-- run (unresolvedEpisodes) and looks for no other show.
+sayShow :: Store -> Int -> Int -> IO ()
+sayShow store@(Store db) file ident = atomically store $ do
+  run db [ n file, n ident ] "UPDATE files f SET media_kind = 'episode', hint_show_tmdb_id = c2::integer FROM _in WHERE f.file_id = c1::bigint"
+  Psql.exec db "DELETE FROM associations USING _in WHERE file_id = c1::bigint"
+  Psql.exec db "DELETE FROM resolve_candidates USING _in WHERE file_id = c1::bigint"
 
 -- | Forget what TMDB said of a season, so that it is asked again. A
 -- kept season is never asked for twice by itself, and a show still

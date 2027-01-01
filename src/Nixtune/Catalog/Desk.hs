@@ -112,7 +112,7 @@ import Data.Text qualified as T
 import Nixtune.Catalog.Api (Request (..), bodyLines, plain, serveOn, tsv)
 import Nixtune.Catalog.Catalog (Outcome (..), gotTables, shelveLock, store, taggedFiles, text, untext)
 import Nixtune.Catalog.Marks qualified as Marks
-import Nixtune.Catalog.Probe (Tools (..), leadingNumber)
+import Nixtune.Catalog.Probe (Facts (audioId), Tools (..), leadingNumber)
 import Nixtune.Catalog.Psql (Db, copyIn, exec, rows)
 import Nixtune.Catalog.Psql qualified as Psql
 import Nixtune.Catalog.Settings (Settings (..))
@@ -179,6 +179,7 @@ prepare db = do
   Marks.prepare db
   gotTables db
   exec db "create temporary table if not exists edit_set (field text, value text)"
+  exec db "create temporary table if not exists edit_resound (was text, now text)"
   exec db "create temporary table if not exists edit_file (rel text)"
   exec db "create temporary table if not exists edit_done (id bigint, error text, moved_to text)"
   exec db "create temporary table if not exists edit_moved (was text, now text, rel text, size bigint, mtime bigint, name_crc text)"
@@ -354,9 +355,12 @@ askUndo old db = do
     "insert into edits (batch, path, rel, audio_id, field, value, was, undoes)\
     \ select "
       <> n
-      <> ", f.path, f.rel, e.audio_id, e.field, coalesce(e.was, ''), e.value, e.batch\
+      -- The id the file has now, not the one it had when it was edited:
+      -- a Monkey's Audio file's id changes with its tags (TagEdit).
+      <> ", f.path, f.rel, coalesce(t.audio_id, e.audio_id), e.field, coalesce(e.was, ''), e.value, e.batch\
          \ from edits e join desk_one o on e.batch = o.n\
          \ join files f on f.root = (select root from files where path = e.path) and f.rel = coalesce(e.moved_to, e.rel) and f.stage = 'probed'\
+         \ left join tracks t on t.path = f.path\
          \ where e.state = 'applied' and coalesce(e.was, '') <> e.value"
   taken <- rows db ("select count(distinct path) from edits where batch = " <> n)
   pure [ [ Just n, case taken of [ [ v ] ] -> v; _ -> Nothing, Nothing ] ]
@@ -451,6 +455,14 @@ editSome s db = case kid3Path s of
           pure (path, [ i | (i, _, _, _) <- rs ], result)
         -- What each file now says, as a probe's reading of it is kept.
         store db [ Read' path facts | (path, _, Right facts) <- done ]
+        -- A file whose audio id changed with its tags (TagEdit: Monkey's
+        -- Audio) takes its marks with it, unless another file still has
+        -- the old id.
+        let resound = [ (old, audioId facts) | ((_, rs), (_, _, Right facts)) <- zip chosen done, ((_, old, _, _) : _) <- [ rs ], audioId facts /= old ]
+        unless (null resound) $ do
+          exec db "truncate edit_resound"
+          copyIn db "edit_resound (was, now)" [ [ Just old, Just new ] | (old, new) <- resound ]
+          exec db "update marks m set subject = r.now from edit_resound r where m.subject = r.was and not exists (select 1 from tracks t where t.audio_id = r.was) and not exists (select 1 from marks o where o.subject = r.now and o.kind = m.kind and o.value = m.value and o.settled_at is null)"
         stat <- forM [ path | (path, _, Right _) <- done ] (\path -> (,) path <$> sizeAndTime (untext path))
         exec db "truncate edit_moved"
         copyIn db "edit_moved (was, size, mtime)" [ [ Just path, Just (B.pack (show size)), Just (B.pack (show time)) ] | (path, Just (size, time)) <- stat ]

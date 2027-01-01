@@ -106,6 +106,7 @@ app push states = Deku.do
   detailEv <- useMemoized (distinctOn _.rev.detail state)
   foundEv <- useMemoized (distinctOn _.rev.found state)
   bigEv <- useMemoized (distinctOn _.rev.big state)
+  consoleEv <- useMemoized (distinctOn _.rev.console state)
   sheetEv <- useMemoized (distinctOn _.rev.sheet state)
   reviewEv <- useMemoized (distinctOn _.rev.review state)
   let
@@ -464,8 +465,8 @@ app push states = Deku.do
 
     identify :: State -> Detail -> FileInfo -> Nut
     identify s d f =
-      if f.stage /= "staging" then
-        h "p" [ at "class" "hint" ] [ text_ "This file is already put away. Saying its match again would not rename it. If it is the wrong one, mark it wrong and take it out under Review." ]
+      if f.stage == "missing" then
+        h "p" [ at "class" "hint" ] [ text_ "This file is not where the library says it is, so it cannot be named." ]
       else if map _.assign (caps s.video) /= Just true then
         h "p" [ at "class" "hint" ] [ text_ "This desk has no TMDB key, so nothing is looked up or assigned here." ]
       else
@@ -475,7 +476,15 @@ app push states = Deku.do
               [ button (if episode then "chip" else "chip on") (SayKind "movie") "A movie"
               , button (if episode then "chip on" else "chip") (SayKind "episode") "An episode of a show"
               ]
-          , if d.as == f.kind then blank
+          , if f.stage == "staging" then blank
+            else
+              h "p" [ at "class" "hint" ]
+                [ text_
+                    ( (if f.stage == "quarantined" then "This file is held out of the library." else "This file is already named.")
+                        <> " Saying what it is sends it back to the queue, and the next run of the renamer names it and puts it away as that. What it leaves behind, its NFO and pictures, goes to the quarantine folder."
+                    )
+                ]
+          , if d.as == f.kind || f.stage /= "staging" then blank
             else
               h "p" [ at "class" "hint" ]
                 [ text_
@@ -485,7 +494,7 @@ app push states = Deku.do
                     )
                 ]
           , h "p" [ at "class" "acts" ]
-              ( [ h "input" [ at "type" "text", at "class" "grow", at "placeholder" "A title, or an IMDB id such as tt0113277", at "value" d.q, on "input" (typing TypeFind), on "keydown" (entered Find) ] [] ]
+              ( [ h "input" [ at "type" "text", at "class" "grow", at "placeholder" "A title, a TMDB number, or an IMDB id such as tt0113277", at "value" d.q, on "input" (typing TypeFind), on "keydown" (entered Find) ] [] ]
                   <> (if episode then [] else [ h "input" [ at "type" "text", at "inputmode" "numeric", at "class" "year", at "placeholder" "year", at "value" d.year, on "input" (typing TypeYear), on "keydown" (entered Find) ] [] ])
                   <> [ button "btn go" Find "Ask TMDB" ]
               )
@@ -517,8 +526,13 @@ app push states = Deku.do
                               , h "input" [ at "type" "text", at "class" "year", at "placeholder" "episode", at "value" dx.episodes, on "input" (typing TypeEpisodes), on "keydown" (entered AssignEpisode) ] []
                               , button "btn go" AssignEpisode "It is this episode"
                               ]
-                          , h "p" [ at "class" "acts" ] [ button "btn" AssignFolder ("Every waiting file in \x201c" <> f.folder <> "\x201d is this show") ]
-                          , h "p" [ at "class" "hint" ] [ text_ "The second reads each file's season and episode from its name. A file with no number in its name is left for you to say." ]
+                          , h "p" [ at "class" "acts" ]
+                              [ button "btn" AssignFolder
+                                  ( if x.tab == ReviewTab && chosenHere x > 0 then "The " <> show (chosenHere x + (if dx.id `elem` x.picked then 0 else 1)) <> " chosen files are this show"
+                                    else "Every waiting file in \x201c" <> f.folder <> "\x201d is this show"
+                                  )
+                              ]
+                          , h "p" [ at "class" "hint" ] [ text_ "That keeps the show as a hint on every one of those files and reads each file's season and episode from its name. A file with no season and episode in its name keeps the hint and waits for you to say its episode. The console lists what happened to each." ]
                           ]
                       _, _ -> blank
                   ]
@@ -531,6 +545,7 @@ app push states = Deku.do
           ]
       where
       episode = d.as == "episode"
+      chosenHere x = length (filter (_ `elem` listKeys x) x.picked)
 
     detailOf :: State -> Nut
     detailOf s = case s.detail of
@@ -611,7 +626,7 @@ app push states = Deku.do
                     h "ul" [ at "class" "marks" ]
                       ( s.pending <#> \p ->
                           h "li" []
-                            [ h "div" [] [ h "b" [] [ text_ p.name ], h "small" [] [ text_ ("in " <> p.folder <> ", read as " <> p.title <> (if p.year == "" then "" else " (" <> p.year <> ")")) ] ]
+                            [ h "div" [ chosenClass s "pickrow" p.id ] [ picker p.id, h "b" [] [ text_ p.name ], h "small" [] [ text_ ("in " <> p.folder <> ", read as " <> p.title <> (if p.year == "" then "" else " (" <> p.year <> ")")) ] ]
                             , if door.assign then
                                 h "p" [ at "class" "acts" ]
                                   ( (p.offers <#> \o -> button "btn" (Assign p.id o.tmdb) (o.title <> (if o.year == "" then "" else " (" <> o.year <> ")") <> " \x00b7 " <> o.score))
@@ -626,7 +641,13 @@ app push states = Deku.do
                     h "ul" [ at "class" "marks" ]
                       ( s.waiting <#> \w ->
                           h "li" []
-                            [ h "div" [] [ h "b" [] [ text_ w.name ], h "small" [] [ text_ ("in " <> w.folder <> (if w.title == "" then "" else ", read as " <> w.title)) ] ]
+                            [ h "div" [ chosenClass s "pickrow" w.id ]
+                                [ picker w.id
+                                , h "b" [] [ text_ w.name ]
+                                , h "small" [] [ text_ ("in " <> w.folder <> (if w.title == "" then "" else ", read as " <> w.title)) ]
+                                , if w.hint == "" then blank
+                                  else h "span" [ at "class" "badge label", at "title" "The show said for this file. The renamer looks for no other. It still needs a season and episode." ] [ text_ ("show: " <> (if w.hintName == "" then "TMDB " <> w.hint else w.hintName)) ]
+                                ]
                             , h "p" [ at "class" "acts" ] [ button (if door.assign then "btn go" else "btn") (OpenFile w.id) "Look and identify\x2026" ]
                             ]
                       )
@@ -648,7 +669,10 @@ app push states = Deku.do
       heldRow host x =
         h "li" []
           [ h "div" [] [ h "b" [] [ text_ (nameOf x.was) ], h "small" [] [ text_ (x.was <> (if x.state == "held" then "" else "  \x00b7 " <> x.state) <> (if x.error == "" then "" else "  \x00b7 " <> x.error)) ] ]
-          , h "p" [ at "class" "acts" ] (if x.state == "held" || x.state == "failed" then [ button "btn" (PutBack host x.id) "Put back" ] else [])
+          , h "p" [ at "class" "acts" ]
+              ( (if host == VideoDesk && x.state == "held" && x.file /= "" then [ button "btn go" (OpenFile x.file) "Look and identify\x2026" ] else [])
+                  <> (if x.state == "held" || x.state == "failed" then [ button "btn" (PutBack host x.id) "Put back" ] else [])
+              )
           ]
 
   h "div" [ at "class" "desk" ]
@@ -661,7 +685,15 @@ app push states = Deku.do
             ]
         ]
     , navEv <#~> \s -> h "div" [ at "class" "under" ] [ away "The music desk" s.music, away "The movie and TV desk" s.video, filters s ]
-    , h "p" [ at "class" "said", at "role" "status" ] [ text (state <#> _.said) ]
+    -- What was just said, by the control that opens the console.
+    , h "button" [ atE "class" (state <#> \s -> if s.said == "" then "said quiet" else "said"), at "type" "button", at "title" "Open the console", on "click" \_ -> push ToggleConsole ]
+        [ h "b" [] [ text_ "Console" ], h "span" [ at "role" "status" ] [ text (state <#> _.said) ] ]
+    , h "div" [ atE "class" (consoleEv <#> \s -> if s.console then "console open" else "console") ]
+        [ h "p" [ at "class" "acts head" ] [ h "h2" [] [ text_ "Console" ], button "btn quiet" ToggleConsole "\x2715 Hide" ]
+        , consoleEv <#~> \s ->
+            if null s.log then h "p" [ at "class" "hint" ] [ text_ "Nothing has been said yet." ]
+            else h "ol" [ at "class" "log" ] (s.log <#> \l -> h "li" [] [ text_ l ])
+        ]
     , h "div" [ atE "class" (navEv <#> \s -> if s.tab == MusicTab then "cols" else "cols off") ]
         [ colsEv <#~> \s -> h "div" [ at "class" "three" ] [ column Genre "Genre" s.genre s.genres, column Artist "Artist" s.artist s.artists, column Album "Album" s.album s.albums ] ]
     , h "main" [ atE "class" (navEv <#> \s -> if s.tab == ReviewTab then "work off" else "work") ]

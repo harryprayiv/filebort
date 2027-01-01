@@ -141,7 +141,7 @@ readAs = \case
 writable :: FilePath -> Bool
 writable path = case break (== '.') (takeWhile (/= '/') (reverse path)) of
   -- The ending, the dot, and at least one character of a name.
-  (dne, _ : _ : _) -> map toLower (reverse dne) `elem` [ "flac", "mp3", "m4a", "ogg", "oga", "opus" ]
+  (dne, _ : _ : _) -> map toLower (reverse dne) `elem` [ "flac", "mp3", "m4a", "ogg", "oga", "opus", "ape", "wv" ]
   _ -> False
 
 -- | A value as it is written: one line, with no character a tag
@@ -245,6 +245,13 @@ edit kid3 tools path audio asked
                 Left (e :: IOException) -> discard tmp >> pure (Left ("the new file could not be put in place: " <> show e))
                 Right () -> pure (Right facts)
   where
+    decoded file = capture 900 (ffmpeg tools) [ "-nostdin", "-v", "error", "-i", file, "-map", "0:a:0", "-f", "hash", "-hash", "sha256", "-" ] ""
+    sameSound tmp = do
+      was <- decoded path
+      now <- decoded tmp
+      pure $ case (was, now) of
+        (Right a, Right b) -> not (B.null a) && a == b
+        _ -> False
     discard tmp = void (try (removeFile tmp) :: IO (Either IOException ()))
     run tmp requests = capture patience kid3 (concatMap (\r -> [ "-c", r ]) (requests <> [ "{\"method\":\"save\"}" ]) <> [ tmp ]) ""
     written tmp = do
@@ -259,10 +266,24 @@ edit kid3 tools path audio asked
         (_, Left e) -> pure (Left ("kid3-cli: " <> e))
         _ -> do
           probed <- probe tools tmp
+          -- A Monkey's Audio file's audio id changes with its tags:
+          -- ffmpeg's reader counts the tag at the end of the file into
+          -- the last packet. So where the id differs, the two files
+          -- are decoded and the sound itself is compared.
+          --
+          -- That comparison is of the copy with the file. It says the
+          -- edit changed no sound; it does not say the file is the one
+          -- the catalog read. So the file itself is probed first, and
+          -- has to have the id the catalog holds for it.
+          same <- case probed of
+            Right facts | audioId facts /= audio -> do
+              original <- probe tools path
+              if fmap audioId original == Right audio then sameSound tmp else pure False
+            _ -> pure True
           pure $ case probed of
             Left e -> Left ("the edited file could not be read back: " <> e)
             Right facts
-              | audioId facts /= audio -> Left "the edited file does not hold the same sound, so the file was left as it was"
+              | not same -> Left "the edited file does not hold the same sound, so the file was left as it was"
               | otherwise -> case [ f | (f, v) <- asked, not (agrees f v (said f facts)) ] of
                   [] -> Right facts
                   (f : _) -> Left ("the file did not read back with the new " <> B.unpack (fieldWord f) <> (maybe "" (\g -> ": it says " <> show (B.unpack g)) (said f facts)) <> ", so it was left as it was")

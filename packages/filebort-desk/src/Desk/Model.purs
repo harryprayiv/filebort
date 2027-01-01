@@ -41,7 +41,7 @@ module Desk.Model
 
 import Prelude
 
-import Data.Array (all, catMaybes, drop, elem, filter, find, findIndex, index, length, nub, null, slice, sort)
+import Data.Array (all, catMaybes, drop, elem, filter, find, findIndex, index, length, nub, null, reverse, slice, sort, take)
 import Data.Int as Int
 import Data.String (Pattern(..), Replacement(..), replaceAll, split, trim)
 import Data.String as String
@@ -149,7 +149,9 @@ type Offer = { tmdb :: String, title :: String, year :: String, score :: String 
 
 type Pending = { id :: String, name :: String, folder :: String, title :: String, year :: String, offers :: Array Offer }
 
-type Held = { id :: Int, was :: String, state :: String, error :: String }
+-- | Something held out of a library. `file` is the file's id at the movie
+-- | and TV door, by which it is opened to be said again.
+type Held = { id :: Int, file :: String, was :: String, state :: String, error :: String }
 
 type EditRow = { path :: String, field :: String, value :: String, was :: String, state :: String, error :: String, movedTo :: String }
 
@@ -197,7 +199,7 @@ type Detail =
   }
 
 -- | An episode file the renamer could not place.
-type Waiting = { id :: String, name :: String, folder :: String, title :: String, year :: String }
+type Waiting = { id :: String, name :: String, folder :: String, title :: String, year :: String, hint :: String, hintName :: String }
 
 data Sheet
   = NoSheet
@@ -214,6 +216,10 @@ type State =
   , seq :: Int
   , loading :: Boolean
   , said :: String
+  -- Everything the page has said, newest first, and whether the panel
+  -- that shows it is open.
+  , log :: Array String
+  , console :: Boolean
   -- music
   , genre :: Choice
   , artist :: Choice
@@ -250,7 +256,7 @@ type State =
   -- Which part of the page has to be drawn again. A part is drawn when
   -- its number changes, and typing changes none of them, so a box
   -- being typed in is never replaced under the cursor.
-  , rev :: { nav :: Int, cols :: Int, rows :: Int, pick :: Int, panel :: Int, batch :: Int, detail :: Int, found :: Int, big :: Int, sheet :: Int, review :: Int }
+  , rev :: { nav :: Int, cols :: Int, rows :: Int, pick :: Int, panel :: Int, batch :: Int, detail :: Int, found :: Int, big :: Int, sheet :: Int, review :: Int, console :: Int }
   }
 
 initial :: State
@@ -263,6 +269,8 @@ initial =
   , seq: 0
   , loading: false
   , said: "Asking the library what it holds."
+  , log: []
+  , console: false
   , genre: Any
   , artist: Any
   , album: Any
@@ -292,7 +300,7 @@ initial =
   , wrongVideo: []
   , heldMusic: []
   , heldVideo: []
-  , rev: { nav: 0, cols: 0, rows: 0, pick: 0, panel: 0, batch: 0, detail: 0, found: 0, big: 0, sheet: 0, review: 0 }
+  , rev: { nav: 0, cols: 0, rows: 0, pick: 0, panel: 0, batch: 0, detail: 0, found: 0, big: 0, sheet: 0, review: 0, console: 0 }
   }
 
 data Action
@@ -374,6 +382,7 @@ data Action
   | AddStill
   | Enlarge (Maybe Int)
   | GotWaiting (Either String Rows)
+  | ToggleConsole
 
 -- | How many rows of a list are asked for at a time.
 pageSize :: Int
@@ -401,7 +410,7 @@ listKeys s = case s.tab of
   MusicTab -> map _.path s.tracks
   MoviesTab -> map _.id s.movies
   TvTab -> map _.id s.episodes
-  ReviewTab -> []
+  ReviewTab -> map _.id s.pending <> map _.id s.waiting
 
 -- | What a mark is on, for each row of the list on show, and what the
 -- | row is called: a music file's sound, a video file's id.
@@ -623,8 +632,20 @@ subjectLines s = map (\x -> line [ "subject", x.subject, x.called ]) (chosen s)
 failed :: String -> String -> State -> Tuple State (Array Cmd)
 failed what why s = Tuple (s { loading = false, said = what <> ": " <> why }) []
 
+-- | What happened, and what was: what is, and what to ask for next.
+-- | Everything the page says on the way is kept for its console.
 update :: Action -> State -> Tuple State (Array Cmd)
-update action s = case action of
+update action s0 = case step action s0 of
+  Tuple s1 asks
+    | s1.said /= "" && s1.said /= s0.said -> Tuple (noted [ s1.said ] s1) asks
+    | otherwise -> Tuple s1 asks
+
+-- | Lines kept for the console, newest first, the last two hundred.
+noted :: Array String -> State -> State
+noted lines s = s { log = take 200 (reverse lines <> s.log), rev { console = s.rev.console + 1 } }
+
+step :: Action -> State -> Tuple State (Array Cmd)
+step action s = case action of
   Start -> Tuple s [ Get MusicDesk "/v1/desk" (GotDesk MusicDesk), Get VideoDesk "/v1/desk" (GotDesk VideoDesk) ]
 
   GotDesk host got ->
@@ -895,7 +916,7 @@ update action s = case action of
     Left why -> failed "What is held" why s
     Right lines ->
       let
-        held = filter (\x -> x.state /= "restored") (lines <#> \r -> { id: whole 0 r, was: cell 3 r, state: cell 5 r, error: cell 6 r })
+        held = filter (\x -> x.state /= "restored") (lines <#> \r -> { id: whole 0 r, file: cell 2 r, was: cell 3 r, state: cell 5 r, error: cell 6 r })
         moving = not (null (filter (\x -> x.state == "asked" || x.state == "restore_asked") held))
       in
         Tuple (review if host == MusicDesk then s { heldMusic = held } else s { heldVideo = held })
@@ -969,7 +990,7 @@ update action s = case action of
           in
             -- A file that is waiting, with a title read from its name,
             -- is looked for at once: that search is the first thing wanted.
-            if first' && file.stage == "staging" && null file.matched && d1.q /= "" && map _.assign (caps s.video) == Just true then update Find s1
+            if first' && file.stage == "staging" && null file.matched && d1.q /= "" && map _.assign (caps s.video) == Just true then step Find s1
             else Tuple s1 []
     Just d, Left why | d.id == id -> failed "The movie and TV desk" why s
     _, _ -> Tuple s []
@@ -998,6 +1019,8 @@ update action s = case action of
         q = trim d.q
         asking =
           if isImdb q then [ line [ "imdb", q ] ]
+          -- A number alone is a TMDB number: that one movie or show.
+          else if isJust (Int.fromString q) then [ line [ "tmdb", q ] ]
           else [ line [ "q", q ] ] <> (if kind == "movie" && isJust (Int.fromString (trim d.year)) then [ line [ "year", trim d.year ] ] else [])
       in
         Tuple s { said = "Asking TMDB." } [ Post VideoDesk "/v1/search" ([ line [ "kind", kind ] ] <> asking) (GotFound d.id) ]
@@ -1020,7 +1043,7 @@ update action s = case action of
     Nothing -> Tuple s []
 
   AssignNumber -> case s.detail of
-    Just d -> update (Assign d.id (trim d.number)) s
+    Just d -> step (Assign d.id (trim d.number)) s
     Nothing -> Tuple s []
 
   AssignEpisode -> case s.detail of
@@ -1040,8 +1063,12 @@ update action s = case action of
     Just d -> case d.show, map _.folder d.file of
       Just found, Just folder ->
         let
-          -- Every waiting file of that folder, whichever queue it is in.
-          files = nub (map _.id (filter (\w -> w.folder == folder) s.waiting) <> map _.id (filter (\p -> p.folder == folder) s.pending) <> [ d.id ])
+          -- The files chosen under Review, when some are; otherwise
+          -- every waiting file of that folder, whichever queue it is in.
+          picked = filter (_ `elem` listKeys s) s.picked
+          files =
+            if s.tab == ReviewTab && not (null picked) then nub (picked <> [ d.id ])
+            else nub (map _.id (filter (\w -> w.folder == folder) s.waiting) <> map _.id (filter (\p -> p.folder == folder) s.pending) <> [ d.id ])
         in
           if null files then Tuple s { said = "No waiting file is in that folder." } []
           else Tuple s { said = "Reading " <> show (length files) <> " names against " <> found.title <> "." } [ Post VideoDesk "/v1/assign-show" ([ line [ "show", found.tmdb ] ] <> map (\f -> line [ "file", f ]) files) GotFolder ]
@@ -1055,7 +1082,11 @@ update action s = case action of
         placed = length (filter (\r -> cell 1 r /= "") lines)
         refused = filter (\r -> cell 2 r /= "") lines
       in
-        Tuple s { said = show placed <> " placed." <> (if null refused then "" else " " <> show (length refused) <> " not: " <> fromMaybe "" (map (cell 2) (first refused)) <> ". Those need their season and episode said.") }
+        -- Each file's answer is a line of its own in the console.
+        Tuple
+          ( noted (lines <#> \r -> "File " <> cell 0 r <> ": " <> (if cell 1 r /= "" then cell 1 r else cell 2 r))
+              (choose [] s { said = show placed <> " placed." <> (if null refused then "" else " " <> show (length refused) <> " keep the show as a hint and need their season and episode said.") })
+          )
           (reviewing s <> fileAgain s)
 
   AddStill -> case s.detail of
@@ -1068,9 +1099,11 @@ update action s = case action of
     Just d -> Tuple (enlarged s { detail = Just d { big = which } }) []
     Nothing -> Tuple s []
 
+  ToggleConsole -> Tuple s { console = not s.console, rev { console = s.rev.console + 1 } } []
+
   GotWaiting got -> case got of
     Left why -> failed "The movie and TV desk" why s
-    Right lines -> Tuple (review s { waiting = lines <#> \r -> { id: cell 0 r, name: cell 1 r, folder: cell 2 r, title: cell 3 r, year: cell 4 r } }) []
+    Right lines -> Tuple (review s { waiting = lines <#> \r -> { id: cell 0 r, name: cell 1 r, folder: cell 2 r, title: cell 3 r, year: cell 4 r, hint: cell 5 r, hintName: cell 6 r } }) []
   where
   typing change = case s.detail of
     Just d -> Tuple s { detail = Just (change d) } []

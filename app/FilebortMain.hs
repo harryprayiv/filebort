@@ -342,6 +342,7 @@ verb name rest = case name of
         , VideoDesk.vOpen = Store.dbOf <$> Store.open psql target
         , VideoDesk.vMovies = cLibrary c
         , VideoDesk.vTv = cTvLibrary c
+        , VideoDesk.vBuffer = cBuffer c
         , VideoDesk.vQuarantine = quarantine
         , VideoDesk.vTmdb =
             ( \_ ->

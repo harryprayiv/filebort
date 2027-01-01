@@ -42,12 +42,12 @@
 --     taken out.
 --   * A label is kept in the database and is not written into a file's
 --     tags or an NFO.
---   * A file already in the library that was matched to the wrong
---     movie or episode can be looked at, marked and taken out, and its
---     match can be said again, but its name does not follow: only the
---     rename stage names a file, and it names files that are waiting,
---     not files put away. Sending a library file back through the
---     renamer is the next thing to build (MatchSaidOfALibraryFile).
+--   * The versions of a movie (Kodi showing the copies of one film
+--     together) are made by the renamer's own stages, movie-versions
+--     and movie-nfo, for files it named. They are not edited here. A
+--     copy from before the renamer, which its table does not hold, is
+--     not listed by this desk at all; it comes into the table by being
+--     put in the movie queue. Asked for 2026-12-31 19:38, not built.
 --   * A title TMDB does not have cannot be named here. An IMDB id is
 --     looked up at TMDB (/find), which answers only for what TMDB also
 --     holds. The renamer names a file from a TMDB record and has no
@@ -225,8 +225,25 @@ rule EditNeverTrustsItsTool {
              one the catalog has for the file and every field reads back as asked
     ensures: otherwise the copy is removed and the file is byte for byte what it was
     ensures: a value reaches kid3-cli as a JSON request in plain ASCII
-    ensures: a kind of file not known to read back (anything but flac, mp3, m4a, ogg, oga, opus)
-             is refused before anything is copied
+    ensures: a kind of file not known to read back (anything but flac, mp3, m4a, ogg, oga, opus,
+             ape, wv) is refused before anything is copied
+    ensures: where the copy's audio id is not the one the catalog has, the file itself is probed
+             and has to have the catalog's id; then the copy and the file are decoded, and the
+             copy replaces the file if the decoded sound is the same. The file's marks follow it
+             to its new audio id, unless another file still has the old one, and an undo asks
+             by the id the file has now
+    -- The second ensures' first half was missing from the first draft:
+    -- tried, an edit given an id that was not the file's went through,
+    -- because a copy always decodes the same as what it was copied
+    -- from. With the file probed first it is refused.
+    -- Monkey's Audio is why. Tried 2026-12-31 with a real .ape (TagLib's
+    -- test file), kid3 3.9.5 and ffmpeg 6.1: every field was written as
+    -- an APEv2 tag and read back, and the decoded sound was the same,
+    -- but the audio id was not: ffmpeg's reader counts the tag at the
+    -- end of the file into the last packet. So an .ape file's audio id
+    -- changes with its tags, and the first version of this rule refused
+    -- every edit of one. WavPack (.wv) keeps its audio id and needed
+    -- only to be let in.
     -- Why kid3 and not Retag's ffmpeg: ffmpeg writes the container
     -- afresh and drops an MP3's UFID frame, which is where Picard keeps
     -- the MusicBrainz recording id. Right for new music, which gets
@@ -414,11 +431,21 @@ rule EpisodeAssignedByHand {
 
 rule ShowSaidForFiles {
     when: POST /v1/assign-show at the video desk with a show's TMDB number and files' ids
+    ensures: every file named becomes an episode in the TV queue with that show kept as its hint
+             (files.hint_show_tmdb_id, what an NFO beside it would have given), whether or not
+             its episode can be read: tv-resolve uses the hint at every later run
     ensures: each file is resolved as tv-resolve resolves it, with the show given and so not
              searched for: the season and episode are read from the file's name and folders
     ensures: a file whose season and episode are found in that show is matched as made by hand
     ensures: the reply has a line for each file: its id, and either the match or why not
              (no SxxEyy in the name, the season has no such episode)
+    -- Tried 2026-12-31: two files in the movie queue said to be of one
+    -- show both went to the TV queue as episodes with the show as their
+    -- hint. "Anime.Thing.S02E02.mkv" was placed. "Anime Thing - 07.mkv"
+    -- kept the hint, was listed as waiting with the show's name, and at
+    -- the next tv-resolve was read with it: "no SxxEyy". The resolver
+    -- does not read a bare number as an episode, so a file numbered the
+    -- way anime is needs its season and episode said.
     -- For a season whose files are numbered but whose show the
     -- resolver could not find: one answer places the whole folder.
     -- A file with no number in its name is then EpisodeAssignedByHand's.
@@ -429,8 +456,11 @@ rule ShowSaidForFiles {
 
 rule PendingEpisodesAreListed {
     when: POST /v1/pending-episodes
-    ensures: every file read as an episode, waiting, with no match: its id, name, folder, and the
-             title and year read from its name
+    ensures: every file read as an episode, waiting, with no match: its id, name, folder, the
+             title and year read from its name, and the show kept as its hint with that show's
+             name when it is known
+    -- The owner: "it seems to record that info but I am not sure it
+    -- actually does." The hint is now kept for every file, and shown.
 }
 
 rule TmdbIsSearchedFromThePage {
@@ -440,6 +470,8 @@ rule TmdbIsSearchedFromThePage {
     ensures: by title, what TMDB's search answers, through the same cache the resolver keeps:
              for each, its number, title, original title, date, the start of its overview and
              the path of its poster
+    ensures: by TMDB number (`tmdb`), that one movie or show as TMDB holds it, so a number typed
+             is seen by its title before it is assigned
     ensures: by IMDB id, what TMDB's /find answers for that id, of the kind asked for. TMDB
              itself is asked, not the renamer's cache: for an id it already holds, the cache
              answers with a number and no name
@@ -488,11 +520,51 @@ rule StillsOfAFile {
     -- 10-bit or HDR picture, a file with no keyframe near the point.
 }
 
-rule MatchSaidOfALibraryFile {
-    when: /v1/assign or /v1/assign-episode names a file whose stage is not `staging`
-    ensures: it is refused: "this file is already put away; its name would not follow"
-    -- NOT BUILT: the way back through the renamer. Until it is, a
-    -- wrong match in the library is marked wrong and taken out.
+rule AnyFileCanBeSaidAgain {
+    -- The owner, 2026-12-31 19:38: "I should be able to manually put
+    -- in a tmdb id anywhere to correct a title ... I am marking files
+    -- as wrong and tagging them with the tmdb for later when I could
+    -- easily just correct them." And: "the act of asking it to separate
+    -- the file should put it in some folder where the files that are
+    -- suspect are queued as well as all other database stuff should
+    -- reflect it. That way, I can then say this is THIS specific
+    -- project and have the renamer do its thing with that hint."
+    when: /v1/assign, /v1/assign-episode or /v1/assign-show names a file that is not waiting: one
+          in the library, one named and not yet moved, or one held in quarantine
+    ensures: it is sent back through the renamer: the file, with the subtitles beside it that carry
+             its name, is moved by a rename to the queue of the kind it is said to be, under its
+             folder's name; its row becomes waiting again at that path, with what is kept of its
+             probe; and the match is written as made by hand. The next run names it and puts it
+             away as what it was said to be
+    ensures: what it leaves behind in the library (its NFO and pictures, and its folder when no
+             other file of the library is in it) is moved to the quarantine folder, not deleted;
+             with no quarantine folder it is left where it is and the reply says so
+    ensures: a file held in quarantine that is said again is no longer listed as held
+    ensures: only a file the database calls missing is refused
+    -- So a wrong match is put right in one step from wherever the file
+    -- is seen, and taking a file out is the first half of the same
+    -- thing: it waits in quarantine until it is said what it is.
+    -- Tried 2026-12-31 with the real stages, PostgreSQL 16: a movie in
+    -- the library said to be another movie went to the movie queue, its
+    -- movie.nfo to quarantine, and movie-rename and movie-move named it
+    -- and put it away under the new title; the same for a movie first
+    -- taken out and then said from quarantine, after which nothing was
+    -- listed as held. The same from the page: a library movie opened
+    -- from its card, 777 typed in the box, its title shown, "It is
+    -- this".
+    -- A file sent back from the library is read whole once more by the
+    -- probe stage (seen: "to probe: 2"), since the library keeps no
+    -- probe of it under that path.
+    -- NOT TRIED: an episode sent back from the TV library; a file in a
+    -- folder it shares with another copy.
+}
+
+rule PathIsWhereTheFileIs {
+    ensures: a file's path in the renamer's table is where the file is. Taking it out writes the
+             held place there, and putting it back writes the old one
+    ensures: rows held before this rule are put right once, when the desk starts
+    -- Before, a held file's row kept its old library path, and nothing
+    -- but the desk's own table knew where it was.
 }
 
 -- ---------------------------------------------------------------------
@@ -603,6 +675,25 @@ rule PageShowsOneFile {
              not by opening it
 }
 
+rule PageHasAConsole {
+    -- The owner, 2026-12-31 19:38: "your console in desk should have
+    -- its own sexy window that hides off to the side."
+    ensures: everything the page says is kept, newest first, in a panel at the side that is
+             opened and closed by one control and is closed at first
+    ensures: the newest line also shows by that control for a moment's reading, so what was just
+             done is seen without opening the panel
+    ensures: what a door answered for a batch (each file a show was said for, each thing a move
+             refused) is a line of its own there, not only the first
+    -- It is the page's own record. It is not the renamer's journal.
+}
+
+rule PageSaysAShowForChosenFiles {
+    ensures: under Review, files that wait can be chosen, several at once
+    ensures: with files chosen, the show found in a file's view is said for the chosen files;
+             with none chosen, for every waiting file of that file's folder
+    ensures: a waiting file whose show has been said shows that show in the list
+}
+
 rule PageEditsTags {
     when: tracks are chosen in Music and the music desk says edits 1
     ensures: each field shows the value the chosen tracks share, or that they differ
@@ -629,7 +720,7 @@ rule PageIsOnlyItsModel {
     ensures: a reply to a list asked for before the list was asked for again is dropped
     ensures: test/ModelSpec.purs tries update's rules under node in the build, and a case that
              fails stops the build
-    -- 49 cases on 2026-12-31 (19:30), compiled with purs 0.15.16 from
+    -- 55 cases on 2026-12-31 (21:00), compiled with purs 0.15.16 from
     -- the 82 packages spago.lock names and no others.
 }
 
