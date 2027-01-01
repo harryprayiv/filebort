@@ -120,7 +120,8 @@
 --                         to show: poster.jpg, folder.jpg or the
 --                         file's own -poster.jpg, there or one or two
 --                         folders up (a season's is its show's). 404
---                         when there is none.
+--                         when there is none. Either answer may be
+--                         kept by the browser for ten minutes.
 --
 --   POST /v1/quarantine   Take a marked file out of the library.
 --                         `mark` and an open wrong mark's number, once
@@ -185,7 +186,7 @@ import Filebort.Stages (Config, Match (..), acrossMounts, again, assignEpisode, 
 import Filebort.SubAudit (asideSubtitle, fetchFile, nameSubtitle, subtitlesOf)
 import Filebort.VideoFacts (Probed (..), probedFromJson)
 import Filebort.Tmdb (Api (..), Raw (..), apiFrom)
-import Nixtune.Catalog.Api (Request (..), bodyLines, keepable, plain, respond, serveOn, tsv)
+import Nixtune.Catalog.Api (Request (..), absentFor, bodyLines, keepable, plain, respond, serveOn, tsv)
 import Nixtune.Catalog.Child (capture)
 import Nixtune.Catalog.Json (Value (..))
 import Nixtune.Catalog.Json qualified as Json
@@ -614,10 +615,15 @@ route v held stills r body = case (target r, method r) of
               candidates = [ d <> "/" <> name | d <- dirs, name <- posterNames (nameOf file), not (null d) ]
           there <- firstThat candidates
           case there of
-            Nothing -> pure (plain 404 "no picture beside it\n")
+            -- A card is made again whenever its list's window moves,
+            -- and asks for its picture each time: so the browser may
+            -- keep the picture, and the answer that there is none, for
+            -- ten minutes. The page asks past that when it has set a
+            -- picture itself (its addresses carry a number).
+            Nothing -> pure (absentFor 600 "no picture beside it\n")
             Just p -> do
               got <- tryIO (B.readFile p)
-              pure (either (const (plain 404 "the picture could not be read\n")) (respond 200 (if ".png" `isSuffixOf` map toLower p then "image/png" else "image/jpeg")) got)
+              pure (either (const (plain 404 "the picture could not be read\n")) (keepable 600 (if ".png" `isSuffixOf` map toLower p then "image/png" else "image/jpeg")) got)
         _ -> pure (plain 404 "no such file\n")
     -- Where a file is and what it is: its path, its kind, its length,
     -- its probe and its stage.

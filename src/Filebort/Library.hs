@@ -8,7 +8,9 @@
 -- (movie-nfo). The statements are uniDork's.
 module Filebort.Library
   ( indexLibrary
+  , videoOf
   , buildVersions
+  , versionChanges
   , stampNfos
   ) where
 
@@ -17,8 +19,9 @@ import Control.Monad (foldM, forM, forM_, unless, when)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.IORef
-import Data.List (nubBy, sortOn)
-import Data.Maybe (fromMaybe, mapMaybe)
+import Data.List (nub, nubBy, sortOn)
+import Data.Map.Strict qualified as Map
+import Data.Maybe (catMaybes, fromMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding (decodeUtf8With, encodeUtf8)
@@ -28,6 +31,8 @@ import Filebort.Naming (isVideo)
 import Filebort.Plan (baseOf, listed, probeFileSaying, tryIO)
 import Filebort.Stages (Config (..), effectiveMtime, statOf)
 import Filebort.Database (Store, command, commands, int, lead, n, optInt, query, s, statement, t, txt)
+import Filebort.Runtimes (Folder (..), Seen (..), partNumber, seeFolder)
+import Filebort.Tables (versionChangesDdl)
 import Filebort.Database qualified as Store
 import Filebort.Versions
 import Filebort.VideoFacts
@@ -55,10 +60,22 @@ imported store claim
   | T.null claim = pure False
   | otherwise = not . null <$> query store [ t claim ] "SELECT crc32 FROM library_movies, _in WHERE folder_checksum = c1 AND crc32 IS NOT NULL"
 
+-- | The video a folder is known by. With several: the first part by
+-- its number when they are named as parts, and otherwise the largest,
+-- which a sample or an extra beside the movie is not.
 videoOf :: FilePath -> IO (Maybe FilePath)
 videoOf folder = do
-  names <- listed folder
-  pure (case filter (isVideo . T.pack) names of v : _ -> Just (folder <> "/" <> v); [] -> Nothing)
+  names <- filter (isVideo . T.pack) <$> listed folder
+  let numbered = sortOn snd [ (v, k) | v <- names, Just k <- [ partNumber (T.pack v) ] ]
+      within v = folder <> "/" <> v
+  case (names, numbered) of
+    ([], _) -> pure Nothing
+    ([ v ], _) -> pure (Just (within v))
+    (_, (v, _) : _) | length (nub (map snd numbered)) >= 2 -> pure (Just (within v))
+    _ -> do
+      sized <- forM names (\v -> (\st -> (maybe 0 snd st, v)) <$> statOf (within v))
+      -- the largest; of two the same size, the first by name
+      pure (case sortOn (\(size, v) -> (negate size, v)) sized of (_, v) : _ -> Just (within v); [] -> Nothing)
 
 child :: Store -> Text -> ByteString -> ByteString -> ByteString -> [[Maybe ByteString]] -> IO ()
 child store csum table columns select rows = do
@@ -179,32 +196,91 @@ indexLibrary force cfg store roots = do
 -- ---------------------------------------------------------------------
 -- movie-versions
 
--- | uniDork: Versions.run. Every movie with more than one copy in the
--- library has its editions and versions worked out again.
-buildVersions :: Config -> Store -> IO ()
-buildVersions cfg store = do
-  tmdbs <- map (txt . lead) <$> query store [] "SELECT lm.tmdb_id FROM library_movies lm JOIN files f ON f.crc32 = lm.crc32 WHERE lm.tmdb_id IS NOT NULL AND f.probe_json IS NOT NULL GROUP BY lm.tmdb_id HAVING COUNT(*) > 1 ORDER BY lm.tmdb_id"
+-- | The stamp each library folder has by the versions in the database:
+-- its label as movie-nfo would write it, whether it is the default,
+-- and its movie.
+stampsNow :: Store -> IO (Map.Map Text (Text, Bool, Text, Text))
+stampsNow store = do
+  rows <- query store [] "SELECT lm.tmdb_id, mv.folder_checksum, me.label, mv.version_label, CASE WHEN mv.is_default THEN 1 ELSE 0 END, lm.title FROM movie_versions mv JOIN movie_editions me ON me.edition_id = mv.edition_id JOIN library_movies lm ON lm.folder_checksum = mv.folder_checksum ORDER BY lm.tmdb_id, me.label, mv.score DESC"
+  let movie = Map.fromList [ (txt ck, (txt ident, txt title)) | [ ident, ck, _, _, _, title ] <- rows ]
+      labels = labelsFor [ StampRow (txt a) (txt b) (txt c) (txt d) (int e == 1) | [ a, b, c, d, e, _ ] <- rows ]
+  pure (Map.fromList [ (ck, (label, isDef, ident, title)) | (ck, (label, isDef)) <- labels, let (ident, title) = Map.findWithDefault ("", "") ck movie ])
+
+-- | Every movie with more than one copy in the library has its
+-- editions and versions worked out again (Versions.analyze). What it
+-- writes is the database. Each folder whose stamp is no longer what it
+-- was is said, the first `limit` of them, and kept in version_changes.
+buildVersions :: Int -> Config -> Store -> IO ()
+buildVersions limit cfg store = do
+  statement store versionChangesDdl
+  was <- stampsNow store
+  tmdbs <- map (txt . lead) <$> query store [] "SELECT lm.tmdb_id FROM library_movies lm JOIN files f ON f.crc32 = lm.crc32 WHERE lm.tmdb_id IS NOT NULL AND f.probe_json IS NOT NULL GROUP BY lm.tmdb_id HAVING COUNT(DISTINCT lm.folder_checksum) > 1 ORDER BY lm.tmdb_id"
   cSay cfg ("[versions] " <> show (length tmdbs) <> " tmdb group(s) with multiple copies")
   statement store "DELETE FROM movie_editions"
+  inParts <- newIORef (0 :: Int)
   forM_ tmdbs $ \tmdb -> do
     command store [ t tmdb ] "DELETE FROM movie_editions USING _in WHERE tmdb_id = c1"
-    rows <- query store [ t tmdb ] "SELECT lm.folder_checksum, f.probe_json, f.original_name FROM library_movies lm JOIN files f ON f.crc32 = lm.crc32, _in WHERE lm.tmdb_id = c1 AND f.probe_json IS NOT NULL"
-    let facts = mapMaybe (\case [ fc, Just pj, name ] -> either (const Nothing) (Just . factsFromProbe (txt fc) (txt name)) (probedFromJson pj); _ -> Nothing) rows
+    rows <- query store [ t tmdb ] "SELECT DISTINCT ON (lm.folder_checksum) lm.folder_checksum, f.probe_json, COALESCE(f.source_name, f.original_name, ''), lm.folder_path, lm.title, lm.original_title, lm.runtime FROM library_movies lm JOIN files f ON f.crc32 = lm.crc32, _in WHERE lm.tmdb_id = c1 AND f.probe_json IS NOT NULL ORDER BY lm.folder_checksum"
+    -- each folder as it is on disk: one that holds the parts of the
+    -- movie is as long as its parts together
+    facts <- fmap catMaybes . forM rows $ \case
+      [ fc, Just pj, name, folder, title, original, _ ] | Right p <- probedFromJson pj -> do
+        f <- seeFolder cfg (txt fc) [ txt title, txt original ] (txt name) (T.unpack (txt folder)) (Just p) 0
+        pure (Just (factsFromProbe (txt fc) (sName (fSeen f)) (sSeconds (fSeen f)) (sWhole (fSeen f)) p))
+      _ -> pure Nothing
     when (length facts > 1) $ do
-      canon <- query store [ t tmdb ] "SELECT m.runtime_min FROM movies m, _in WHERE m.tmdb_id = CAST(NULLIF(c1, '') AS INTEGER) AND m.runtime_min IS NOT NULL"
-      let canonical = case canon of (v : _) : _ -> optInt v; _ -> Nothing
+      canon <- query store [ t tmdb ] "SELECT m.runtime_min FROM movies m, _in WHERE m.tmdb_id = CAST(NULLIF(c1, '') AS INTEGER) AND m.runtime_min IS NOT NULL AND m.runtime_min > 0"
+      -- TMDB's runtime, else the one the NFO gives
+      let ofNfo = [ m | [ _, _, _, _, _, _, r ] <- rows, Just m <- [ optInt r ], m > 0 ]
+          canonical = case canon of
+            (v : _) : _ | Just m <- optInt v -> Just m
+            _ -> case ofNfo of m : _ -> Just m; [] -> Nothing
+          editions = analyze canonical facts
+      modifyIORef' inParts (+ length [ () | e <- editions, a <- eMembers e, any (`T.isPrefixOf` aVersionLabel a) [ "Part ", "One of ", "A part " ] ])
       -- Two cuts whose lengths round to the same minute have the same
       -- key. uniDork's second insert fails on it and that edition is
       -- left out with its versions; the same is done here.
-      forM_ (nubBy (\a b -> eKey a == eKey b) (analyze canonical facts)) $ \e -> do
+      forM_ (nubBy (\a b -> eKey a == eKey b) editions) $ \e -> do
         command store [ t tmdb, t (eKey e), t (eLabel e), n (eRuntimeSec e), bool (eStandard e) ] "INSERT INTO movie_editions (tmdb_id, edition_key, label, runtime_sec, is_standard) SELECT c1, c2, c3, c4::integer, c5::boolean FROM _in ON CONFLICT (tmdb_id, edition_key) DO NOTHING"
         commands
           store
           [ [ t tmdb, t (eKey e), t (mFolderChecksum (aFacts a)), t (mCrc (aFacts a)), n (aScore a), t (aVersionLabel a), bool (aDefault a) ] | a <- eMembers e ]
           "INSERT INTO movie_versions (edition_id, folder_checksum, crc32, score, version_label, is_default) SELECT me.edition_id, c3, c4, c5::bigint, c6, c7::boolean FROM _in JOIN movie_editions me ON me.tmdb_id = c1 AND me.edition_key = c2 ON CONFLICT (edition_id, folder_checksum) DO NOTHING"
+  parts <- readIORef inParts
+  when (parts > 0) (cSay cfg ("[versions] " <> show parts <> " folder(s) are parts of a movie in several files, and no cut of their own"))
+  -- what is no longer what it was
+  is <- stampsNow store
+  let said (label, isDef, _, _) = label <> (if isDef then " (the default)" else "")
+      changed =
+        [ (ck, ident, title, maybe "" said old, maybe "" said new)
+        | ck <- Map.keys (Map.union was is)
+        , let old = Map.lookup ck was
+              new = Map.lookup ck is
+        , fmap said old /= fmap said new
+        , let (_, _, ident, title) = fromMaybe ("", False, "", "") (maybe old Just new)
+        ]
+  commands store [ [ t ck, t ident, t title, t old, t new ] | (ck, ident, title, old, new) <- changed ] "INSERT INTO version_changes (folder_checksum, tmdb_id, title, was_label, is_label) SELECT c1, c2, c3, c4, c5 FROM _in"
+  forM_ (take limit changed) $ \(ck, ident, title, old, new) -> cSay cfg (changeLine ident title ck old new)
+  cSay cfg ("[versions] " <> show (length changed) <> " stamp(s) are not what they were" <> (if length changed > limit then "; " <> show limit <> " shown, --show=N shows more, and `filebort version-changes` lists them later" else "") <> (if null changed then "" else ". movie-nfo writes them into the NFOs; movie-nfo --dry-run says which files") <> ".")
   cSay cfg "[versions] done"
   where
     bool b = Just (if b then "t" else "f")
+
+changeLine :: Text -> Text -> Text -> Text -> Text -> String
+changeLine ident title ck old new = "  tmdb:" <> T.unpack ident <> "  " <> T.unpack title <> "  ~" <> T.unpack ck <> "  " <> quoted old <> " -> " <> quoted new
+  where
+    quoted x = if T.null x then "(no stamp)" else "\"" <> T.unpack x <> "\""
+
+-- | The latest stamps that movie-versions changed. Nothing is written.
+versionChanges :: Int -> Config -> Store -> IO ()
+versionChanges limit cfg store = do
+  statement store versionChangesDdl
+  total <- query store [] "SELECT count(*) FROM version_changes"
+  rows <- query store [] ("SELECT to_char(v.changed_at, 'YYYY-MM-DD HH24:MI'), v.tmdb_id, v.title, v.folder_checksum, v.was_label, v.is_label FROM version_changes v ORDER BY v.change_id DESC LIMIT " <> encodeUtf8 (T.pack (show (max 0 limit))))
+  forM_ (reverse rows) $ \case
+    [ at, ident, title, ck, old, new ] -> cSay cfg (T.unpack (txt at) <> changeLine (txt ident) (txt title) (txt ck) (txt old) (txt new))
+    _ -> pure ()
+  cSay cfg ("[version-changes] " <> show (length rows) <> " of " <> (case total of [ c ] : _ -> show (int c); _ -> "0") <> " shown, the latest last")
 
 -- ---------------------------------------------------------------------
 -- movie-nfo

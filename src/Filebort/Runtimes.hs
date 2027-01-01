@@ -13,15 +13,21 @@ module Filebort.Runtimes
   , compared
   , partNumber
   , cutNamed
+  , cutLabels
+  , withoutTitle
+  , Parts (..)
+  , partSets
   , judgeGroup
   , verdictText
+  , Folder (..)
+  , seeFolder
   , auditRuntimes
   ) where
 
 import Control.Monad (forM, forM_, unless, when)
-import Data.Char (isDigit)
+import Data.Char (isAlphaNum, isDigit, toLower)
 import Data.IORef
-import Data.List (nub)
+import Data.List (isPrefixOf, nub, sortOn)
 import Data.Maybe (fromMaybe, isJust, listToMaybe, mapMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -40,7 +46,8 @@ data Seen = Seen
   { sKey :: !Text
   -- ^ the folder's checksum
   , sName :: !Text
-  -- ^ its video's name, as downloaded where that is known
+  -- ^ its video's name, as downloaded where that is known, with the
+  -- movie's own title taken out (withoutTitle)
   , sSeconds :: !Double
   -- ^ its length in seconds as it plays; of every part together when
   -- the folder holds the parts
@@ -50,7 +57,7 @@ data Seen = Seen
   , sShape :: !(Int, Int, Text)
   -- ^ width, height and codec: the parts of one rip share them
   , sWhole :: !Bool
-  -- ^ the folder itself holds parts, and sFilm is their sum
+  -- ^ the folder itself holds parts, and sSeconds is their sum
   }
   deriving stock (Eq, Show)
 
@@ -79,11 +86,11 @@ tolerance expected = max 240 (expected * 0.03)
 -- that is nearer the runtime. A film made at 25 frames a second is not
 -- sped up and fits as it plays; a film sped up for PAL fits slowed.
 --
--- Versions.normalizedSeconds is NOT used. It multiplies every length
--- by its frame rate over film's, which is right for a PAL copy and
--- makes a copy at 29.97 frames a second a quarter longer than it is
--- (tried 2027-01-01: one two-hour cut at 23.976, 29.97 and 50 frames a
--- second came out as 120, 150 and 250 minutes, three editions).
+-- The versions stage compares by this too (Versions.analyze). Until
+-- 2027-01-01 it multiplied every length by its frame rate over film's,
+-- which made a copy at 29.97 frames a second a quarter longer than it
+-- is: one two-hour cut at 23.976, 29.97 and 50 frames a second came
+-- out as 120, 150 and 250 minutes, three editions.
 compared :: Double -> Seen -> Double
 compared expected s = if sPal s && abs (slowed - expected) < abs (sSeconds s - expected) then slowed else sSeconds s
   where
@@ -102,15 +109,90 @@ partNumber name = listToMaybe (mapMaybe id (zipWith at tokens (drop 1 tokens <> 
       | Just k <- listToMaybe [ rest | w <- words', Just rest <- [ T.stripPrefix w tok ] ] >>= small = Just k
       | otherwise = nOfMEpisode tok >>= \k -> if k <= 9 then Just k else Nothing
 
--- | The cut a name says it is. The same words as Versions.cutTokens.
+-- | The cuts a name can say, in the order they are looked for.
+cuts :: [(Text, Text)]
+cuts =
+  [ ("director", "Director's Cut"), ("extended", "Extended Cut"), ("unrated", "Unrated Cut"), ("theatrical", "Theatrical Cut")
+  , ("ultimate", "Ultimate Cut"), ("final cut", "Final Cut"), ("remaster", "Remastered"), ("imax", "IMAX Edition")
+  ]
+
+cutLabels :: [Text]
+cutLabels = map snd cuts
+
+-- | The cut a name says it is.
 cutNamed :: Text -> Maybe Text
 cutNamed name = listToMaybe [ label | (needle, label) <- cuts, needle `T.isInfixOf` low ]
   where
     low = T.map (\c -> if c `elem` ("._-" :: String) then ' ' else c) (T.toLower name)
-    cuts =
-      [ ("director", "Director's Cut"), ("extended", "Extended Cut"), ("unrated", "Unrated Cut"), ("theatrical", "Theatrical Cut")
-      , ("ultimate", "Ultimate Cut"), ("final cut", "Final Cut"), ("remaster", "Remastered"), ("imax", "IMAX Edition")
+
+-- | A name in lower case, its words a space apart, with the first
+-- place each title stands in it taken out. A cut or a part is looked
+-- for in what is left, so a movie called "The Final Cut" is not a
+-- Final Cut and "Deathly Hallows Part 1" is not a part.
+withoutTitle :: [Text] -> Text -> Text
+withoutTitle titles name = T.unwords (foldl cutOut (wordsOf name) (map wordsOf titles))
+  where
+    wordsOf = T.words . T.map (\c -> if isAlphaNum c then toLower c else ' ')
+    cutOut ws title
+      | null title = ws
+      | otherwise = go ws
+      where
+        go [] = []
+        go rest@(w : more)
+          | title `isPrefixOf` rest = drop (length title) rest
+          | otherwise = w : go more
+
+-- | The copies of one movie that are parts of it.
+data Parts = Parts
+  { pFit :: ![[Seen]]
+  -- ^ sets that are each one whole copy and together fit the runtime,
+  -- every set in the order of its parts where their names give it
+  , pNamed :: ![[Seen]]
+  -- ^ sets known by their names alone: of one shape, each naming a
+  -- different part. With a runtime, these are the ones that do not
+  -- add up to it, as the two discs of a longer cut do not.
+  , pSpare :: ![Seen]
+  -- ^ copies in no fitting set that would fit with another: a part
+  -- whose other half has been paired with a third copy. One of these
+  -- can be in a named set as well.
+  }
+
+-- | With a runtime, a part is found by its length: copies that are
+-- each too short, are of one width, height and codec, and together
+-- fit. Every such copy of one shape when they all fit together, and
+-- otherwise two at a time. What is then left is looked at by name.
+-- With no runtime there is only the name.
+partSets :: Maybe Double -> [Seen] -> Parts
+partSets expected seen = case expected of
+  Nothing -> Parts [] (byName [ s | s <- seen, sSeconds s > 0, not (sWhole s), cutNamed (sName s) == Nothing ]) []
+  Just e ->
+    let len = compared e
+        fits s = abs (len s - e) <= tolerance e
+        loose = [ s | s <- seen, sSeconds s > 0, not (fits s), len s < e, not (sWhole s), cutNamed (sName s) == Nothing ]
+        together shape = [ s | s <- loose, sShape s == shape ]
+        -- as they play, or all slowed when all are at 25 frames
+        sumFits ss =
+          let asPlayed = sum (map sSeconds ss)
+           in length ss >= 2 && (abs (asPlayed - e) <= tolerance e || (all sPal ss && abs (asPlayed * 25 / (24000 / 1001) - e) <= tolerance e))
+        pairs acc [] = reverse acc
+        pairs acc (s : rest) = case [ o | o <- rest, sumFits [ s, o ] ] of
+          o : _ -> pairs ([ s, o ] : acc) (filter ((/= sKey o) . sKey) rest)
+          [] -> pairs acc rest
+        sets = concat [ if sumFits mine then [ mine ] else pairs [] mine | shape <- nub (map sShape loose), let mine = together shape ]
+        taken = map sKey (concat sets)
+        named = byName [ s | s <- loose, sKey s `notElem` taken ]
+        spare = [ s | s <- loose, sKey s `notElem` taken, any (\o -> sKey o /= sKey s && sumFits [ s, o ]) (together (sShape s)) ]
+     in Parts (map inOrder sets) named spare
+  where
+    distinct ks = all isJust ks && length (nub ks) == length ks
+    byName from =
+      [ sortOn (partNumber . sName) mine
+      | shape <- nub (map sShape from)
+      , let mine = [ s | s <- from, sShape s == shape, isJust (partNumber (sName s)) ]
+      , length mine >= 2
+      , distinct (map (partNumber . sName) mine)
       ]
+    inOrder ss = if distinct (map (partNumber . sName) ss) then sortOn (partNumber . sName) ss else ss
 
 -- | The copies of one movie, each judged against the movie's runtime
 -- in seconds.
@@ -127,21 +209,13 @@ judgeGroup expected seen = case expected of
     let e = fromIntegral e' :: Double
         len = compared e
         fits s = abs (len s - e) <= tolerance e
-        loose = [ s | s <- seen, sSeconds s > 0, not (fits s), len s < e, not (sWhole s), cutNamed (sName s) == Nothing ]
-        together shape = [ s | s <- loose, sShape s == shape ]
-        -- as they play, or all slowed when all are at 25 frames
-        sumFits ss =
-          let asPlayed = sum (map sSeconds ss)
-           in length ss >= 2 && (abs (asPlayed - e) <= tolerance e || (all sPal ss && abs (asPlayed * 25 / (24000 / 1001) - e) <= tolerance e))
-        -- every short copy of one shape, or else two of them
-        asParts s =
-          let mine = together (sShape s)
-           in sumFits mine || any (\o -> sKey o /= sKey s && sumFits [ s, o ]) mine
+        found = partSets (Just e) seen
+        parts = map sKey (concat (pFit found) <> pSpare found)
         one s
           | sSeconds s <= 0 = Unknown "the file has no probe"
           | fits s = Fits
           | Just label <- cutNamed (sName s) = Cut label
-          | len s < e && s `elem` loose && asParts s = Part True
+          | len s < e && sKey s `elem` parts = Part True
           | len s < e && isJust (partNumber (sName s)) = Part False
           | len s < e = Short (len s < e * 0.6)
           | otherwise = Long
@@ -165,6 +239,33 @@ lengthOf cfg path = do
   out <- capture 60 (cFfprobe cfg) (ffprobeArgs path) ""
   pure (either (const 0) (either (const 0) pDuration . fromFfprobe path "") out)
 
+-- | One library folder as it is on disk.
+data Folder = Folder
+  { fSeen :: !Seen
+  , fOwn :: !Double
+  -- ^ the length of the one video the index knows
+  , fVideos :: !Int
+  , fThere :: !Bool
+  , fFps :: !Double
+  }
+
+-- | A folder looked at: how many videos it holds and, when two or
+-- more of them are named as parts, their lengths together, each
+-- measured by ffprobe alone. `known` is the length the database has
+-- for a folder with no probe.
+seeFolder :: Config -> Text -> [Text] -> Text -> FilePath -> Maybe Probed -> Double -> IO Folder
+seeFolder cfg key titles name dir probed known = do
+  let fps = maybe 0 (vFps . pVideo) probed
+      own = maybe known pDuration probed
+      shape = maybe (0, 0, "") (\p -> (vWidth (pVideo p), vHeight (pVideo p), vCodec (pVideo p))) probed
+      said = withoutTitle titles . T.pack
+  there <- if null dir then pure False else doesDirectoryExist dir
+  videos <- if there then filter (isVideo . T.pack) <$> listed dir else pure []
+  let numbered = [ v | v <- videos, isJust (partNumber (said v)) ]
+      parts = length videos >= 2 && length (nub (mapMaybe (partNumber . said) videos)) >= 2
+  total <- if parts then sum <$> mapM (lengthOf cfg . ((dir <> "/") <>)) numbered else pure own
+  pure (Folder (Seen key (withoutTitle titles name) total (fps > 24.9 && fps < 25.1) shape parts) own (length videos) there fps)
+
 -- | Empty runtime_audit and fill it from the library as it is now.
 auditRuntimes :: Config -> Store -> Int -> IO ()
 auditRuntimes cfg store limit = do
@@ -175,9 +276,8 @@ auditRuntimes cfg store limit = do
   tally <- newIORef ([] :: [(Text, Int)])
   shown <- newIORef (0 :: Int)
   several <- newIORef (0 :: Int)
-  quick <- newIORef (0 :: Int)
   let page after = do
-        rows <- query store [ n after ] "SELECT DISTINCT ON (x.ident, x.folder_checksum) x.ident, x.folder_checksum, x.title, x.folder_path, x.runtime, x.actual_runtime_sec, f.probe_json, COALESCE(f.source_name, f.original_name, ''), m.runtime_min FROM (SELECT lm.*, (CASE WHEN lm.tmdb_id ~ '^[0-9]{1,9}$' THEN lm.tmdb_id::integer END) AS ident FROM library_movies lm) x LEFT JOIN files f ON f.crc32 = x.crc32 LEFT JOIN movies m ON m.tmdb_id = x.ident, _in WHERE x.ident > c1::integer ORDER BY x.ident, x.folder_checksum LIMIT 400"
+        rows <- query store [ n after ] "SELECT DISTINCT ON (x.ident, x.folder_checksum) x.ident, x.folder_checksum, x.title, x.folder_path, x.runtime, x.actual_runtime_sec, f.probe_json, COALESCE(f.source_name, f.original_name, ''), m.runtime_min, x.original_title FROM (SELECT lm.*, (CASE WHEN lm.tmdb_id ~ '^[0-9]{1,9}$' THEN lm.tmdb_id::integer END) AS ident FROM library_movies lm) x LEFT JOIN files f ON f.crc32 = x.crc32 LEFT JOIN movies m ON m.tmdb_id = x.ident, _in WHERE x.ident > c1::integer ORDER BY x.ident, x.folder_checksum LIMIT 400"
         unless (null rows) $ do
           let idOf r = case r of i : _ -> int i; [] -> 0
               lastId = idOf (last rows)
@@ -190,29 +290,15 @@ auditRuntimes cfg store limit = do
       grouped key = foldr (\r acc -> case acc of (g@(x : _)) : rest | key x == key r -> (r : g) : rest; _ -> [ r ] : acc) []
       group rows = do
         seen <- forM rows $ \case
-          [ _, ck, title, folder, nfoMin, actual, probe, name, tmdbMin ] -> do
+          [ _, ck, title, folder, nfoMin, actual, probe, name, tmdbMin, original ] -> do
             let probed = either (const Nothing) Just (probedFromJson (fromMaybe "" probe))
-                fps = maybe 0 (vFps . pVideo) probed
-                own = maybe (maybe 0 fromIntegral (optInt actual)) pDuration probed
-                shape = maybe (0, 0, "") (\p -> (vWidth (pVideo p), vHeight (pVideo p), vCodec (pVideo p))) probed
-                dir = T.unpack (txt folder)
-            there <- if null dir then pure False else doesDirectoryExist dir
-            videos <- if there then filter (isVideo . T.pack) <$> listed dir else pure []
-            let numbered = [ v | v <- videos, isJust (partNumber (T.pack v)) ]
-                parts = length videos >= 2 && length (nub (mapMaybe (partNumber . T.pack) videos)) >= 2
-            total <- if parts then sum <$> mapM (lengthOf cfg . ((dir <> "/") <>)) numbered else pure own
-            when (length videos > 1) (modifyIORef' several (+ 1))
-            pure
-              ( Seen (txt ck) (txt name) total (fps > 24.9 && fps < 25.1) shape parts
-              , (txt title, own, length videos, there, fromMaybe 0 (optInt tmdbMin) `orElse` fromMaybe 0 (optInt nfoMin), fps)
-              )
+            f <- seeFolder cfg (txt ck) [ txt title, txt original ] (txt name) (T.unpack (txt folder)) probed (maybe 0 fromIntegral (optInt actual))
+            when (fVideos f > 1) (modifyIORef' several (+ 1))
+            pure (fSeen f, (txt title, fOwn f, fVideos f, fThere f, fromMaybe 0 (optInt tmdbMin) `orElse` fromMaybe 0 (optInt nfoMin), fFps f))
           _ -> pure (Seen "" "" 0 False (0, 0, "") False, ("", 0, 0, False, 0, 0))
         let expectedMin = listToMaybe [ m | (_, (_, _, _, _, m, _)) <- seen, m > 0 ]
-            fast = [ () | (_, (_, _, _, _, _, fps)) <- seen, fps > 29 ]
             expected = (* 60) <$> expectedMin
             tmdb = case rows of (i : _) : _ -> txt i; _ -> ""
-        -- what the versions stage gets wrong today (see `compared`)
-        when (length seen > 1 && not (null fast)) (modifyIORef' quick (+ length fast))
         forM_ (zip seen (judgeGroup expected (map fst seen))) $ \((s, (title, own, videos, there, _, _)), (_, verdict)) -> do
           let (word, said) = verdictText verdict
               len = maybe (sSeconds s) (\e -> compared (fromIntegral e) s) expected
@@ -243,8 +329,6 @@ auditRuntimes cfg store limit = do
   cSay cfg ("[movie-runtimes] " <> show total <> " folder(s): " <> show (of' "fits") <> " fit, " <> show (of' "cut") <> " a named cut, " <> show (of' "part") <> " a part, " <> show (of' "short") <> " short, " <> show (of' "long") <> " long, " <> show (of' "unknown") <> " unknown" <> (case noId of [ c ] : _ | int c > 0 -> "; and " <> show (int c) <> " with no TMDB id"; _ -> ""))
   many <- readIORef several
   when (many > 0) (cSay cfg ("[movie-runtimes] " <> show many <> " folder(s) hold more than one video"))
-  fastCopies <- readIORef quick
-  when (fastCopies > 0) (cSay cfg ("[movie-runtimes] " <> show fastCopies <> " copy(ies) at 29.97 frames a second or more belong to a movie with several copies. The versions stage counts their length by their frame rate and labels them a longer cut than they are."))
   k <- readIORef shown
   when (total - of' "fits" > k) (cSay cfg ("[movie-runtimes] " <> show k <> " of " <> show (total - of' "fits") <> " shown; --show=N shows more, and the table runtime_audit has them all"))
   where

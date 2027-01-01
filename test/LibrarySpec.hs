@@ -12,36 +12,105 @@ import Filebort.Art
 import Filebort.Fetch
 import Filebort.Index
 import Filebort.Keys
+import Filebort.Library (videoOf)
 import Filebort.Recheck
 import Filebort.Subdl
 import Filebort.Versions
+import System.Directory (createDirectoryIfMissing, getTemporaryDirectory, removePathForcibly)
 import Test.Hspec
 
 facts :: Text -> Double -> Double -> Int -> Int -> Int -> Text -> Text -> MediaFacts
-facts crc dur fps w h depth codec raw = MediaFacts ("F" <> crc) crc 1000 dur fps w h depth codec Nothing "" 0 raw
+facts crc dur fps w h depth codec raw = MediaFacts ("F" <> crc) crc 1000 dur fps w h depth codec Nothing "" 0 raw False
 
 spec :: Spec
 spec = describe "the library's stages" $ do
   describe "versions" $ do
-    let film = facts "AAA" 7200 23.976 1920 1080 8 "x264" "M.1999.1080p"
-        pal = facts "BBB" 6900 25 1920 1080 8 "x264" "M.1999.PAL"
-        ext = facts "CCC" 7680 23.976 1920 1080 8 "x264" "M.Extended"
-    it "sees a PAL copy as the same cut" $ relativeClose (normalizedSeconds film) (normalizedSeconds pal) `shouldBe` True
-    it "keeps a longer cut apart" $ sort (map length (clusterByCut [ film, pal, ext ])) `shouldBe` [ 1, 2 ]
+    let film = facts "AAA" 7200 23.976 1920 1080 8 "x264" "m 1999 1080p"
+        pal = facts "BBB" 6900 25 1920 1080 8 "x264" "m 1999 pal"
+        ext = facts "CCC" 7680 23.976 1920 1080 8 "x264" "m extended"
+        sd crc dur raw = facts crc dur 23.976 640 480 8 "xvid" raw
+        labels = map (\e -> (eLabel e, eStandard e, map aVersionLabel (eMembers e)))
+        defaults es = [ mCrc (aFacts a) | e <- es, a <- eMembers e, aDefault a ]
+    it "sees a PAL copy as the same cut" $ map (map (mCrc . aFacts) . eMembers) (analyze (Just 120) [ film, pal ]) `shouldBe` [ [ "BBB", "AAA" ] ]
+    it "sees a PAL copy as the same cut with no runtime known" $ map (length . eMembers) (analyze Nothing [ film, pal ]) `shouldBe` [ 2 ]
+    it "keeps a longer cut apart" $ sort (map (length . eMembers) (analyze (Just 120) [ film, pal, ext ])) `shouldBe` [ 1, 2 ]
+    it "clusters within 1.5 percent of a cluster's first" $ clusterByCut id [ 100, 101, 103, 200 :: Double ] `shouldBe` [ [ 100, 101 ], [ 103 ], [ 200 ] ]
+    -- Tried 2027-01-01 with the code before: these three were 120, 150
+    -- and 250 minutes, three editions.
+    it "does not make a copy longer for its frame rate" $ do
+      let ntsc = (facts "NTS" 7200 29.97 720 480 8 "mpeg2video" "m dvd") { mFolderChecksum = "FN" }
+          fifty = (facts "FIF" 7200 50 1920 1080 8 "x264" "m 50p") { mFolderChecksum = "FF" }
+      map (\e -> (eLabel e, length (eMembers e))) (analyze (Just 120) [ film, ntsc, fifty ]) `shouldBe` [ ("Standard Cut (120min)", 3) ]
+      map (\e -> (eLabel e, length (eMembers e))) (analyze Nothing [ film, ntsc, fifty ]) `shouldBe` [ ("Standard Cut (120min)", 3) ]
+    it "leaves a film made at 25 frames a second at its own length" $
+      map (\e -> (eLabel e, eRuntimeSec e)) (analyze (Just 120) [ film, (facts "EUR" 7200 25 1920 1080 8 "x264" "m") { mFolderChecksum = "FE" } ]) `shouldBe` [ ("Standard Cut (120min)", 7200) ]
     it "scores resolution over bit depth" $ do
       let fourK = facts "A" 7200 23.976 3840 2160 10 "x265" "4k"
           hd10 = facts "B" 7200 23.976 1920 1080 10 "x265" "hd10"
           hd8 = facts "C" 7200 23.976 1920 1080 8 "x265" "hd8"
       (qualityScore fourK > qualityScore hd10, qualityScore hd10 > qualityScore hd8) `shouldBe` (True, True)
     it "makes the best copy of the standard cut the default" $ do
-      let hd = facts "HD" 7200 23.976 1920 1080 8 "x264" "M.1080p"
-          uhd = facts "UHD" 7200 23.976 3840 2160 10 "x265" "M.2160p"
+      let hd = facts "HD" 7200 23.976 1920 1080 8 "x264" "m 1080p"
+          uhd = facts "UHD" 7200 23.976 3840 2160 10 "x265" "m 2160p"
           editions = analyze (Just 120) [ hd, uhd, ext { mCrc = "EXT" } ]
-      [ mCrc (aFacts a) | e <- editions, a <- eMembers e, aDefault a ] `shouldBe` [ "UHD" ]
-      map (\e -> (eLabel e, eStandard e, eKey e)) editions `shouldBe` [ ("Standard Cut (120min)", True, "rt-120"), ("Extended Cut", False, "rt-128") ]
+      defaults editions `shouldBe` [ "UHD" ]
+      map (\e -> (eLabel e, eStandard e, eKey e)) editions `shouldBe` [ ("Standard Cut (120min)", True, "rt-120"), ("Extended Cut", False, "rt-128-extendedcut") ]
     it "with no runtime known, takes the cut holding the best copy as standard" $
       [ eStandard e | e <- analyze Nothing [ film, ext { mWidth = 3840, mHeight = 2160 } ] ] `shouldBe` [ False, True ]
     it "labels a copy by its picture" $ versionLabel (facts "AB12" 1 24 3840 2160 10 "hevc" "x") `shouldBe` "2160p x265 10bit ~AB12"
+    -- Seen on blade, 2027-01-01: K-PAX as two folders of 60 minutes
+    -- against 120. Before, they were one cut of 60 minutes.
+    it "takes the two halves of a movie for one copy, not for a cut" $ do
+      let editions = analyze (Just 120) [ sd "P1" 3600 "", sd "P2" 3610 "" ]
+      labels editions `shouldBe` [ ("Standard Cut (120min)", True, [ "One of 2 parts 480p xvid 8bit ~P1", "One of 2 parts 480p xvid 8bit ~P2" ]) ]
+      defaults editions `shouldBe` [ "P1" ]
+    it "numbers the parts their names number, in that order" $
+      labels (analyze (Just 120) [ sd "P2" 3610 "cd2", sd "P1" 3600 "cd1" ])
+        `shouldBe` [ ("Standard Cut (120min)", True, [ "Part 1 of 2 480p xvid 8bit ~P1", "Part 2 of 2 480p xvid 8bit ~P2" ]) ]
+    it "puts parts beside a whole copy of the same cut, and the whole copy is the default" $ do
+      let editions = analyze (Just 120) [ sd "P1" 3600 "cd1", sd "P2" 3610 "cd2", film ]
+      map (\e -> (eLabel e, length (eMembers e))) editions `shouldBe` [ ("Standard Cut (120min)", 3) ]
+      defaults editions `shouldBe` [ "AAA" ]
+    it "takes named parts that do not add up to the runtime for one longer copy" $
+      labels (analyze (Just 120) [ film, sd "P1" 4500 "disc 1", sd "P2" 4500 "disc 2" ])
+        `shouldBe` [ ("Standard Cut (120min)", True, [ "1080p x264 8bit ~AAA" ]), ("Extended Cut (150min)", False, [ "Part 1 of 2 480p xvid 8bit ~P1", "Part 2 of 2 480p xvid 8bit ~P2" ]) ]
+    it "with no runtime, knows parts by their names alone" $
+      labels (analyze Nothing [ sd "P1" 3600 "cd1", sd "P2" 3610 "cd2" ]) `shouldBe` [ ("Standard Cut (120min)", True, [ "Part 1 of 2 480p xvid 8bit ~P1", "Part 2 of 2 480p xvid 8bit ~P2" ]) ]
+    it "keeps a part left over out of every cut" $ do
+      let editions = analyze (Just 120) [ film, sd "P1" 3600 "cd1" ]
+      labels editions `shouldBe` [ ("Standard Cut (120min)", True, [ "1080p x264 8bit ~AAA" ]), ("Incomplete (parts)", False, [ "Part 1 480p xvid 8bit ~P1" ]) ]
+      defaults editions `shouldBe` [ "AAA" ]
+    it "counts a folder that holds its parts as one copy of their length together" $
+      map (\e -> (eLabel e, length (eMembers e))) (analyze (Just 120) [ film, (sd "W" 7190 "cd1") { mWhole = True } ]) `shouldBe` [ ("Standard Cut (120min)", 2) ]
+    it "sets a named cut apart from copies of its length that name none" $
+      labels (analyze (Just 120) [ film, (facts "UNR" 7230 23.976 1920 1080 8 "x264" "m unrated") { mFolderChecksum = "FU" } ])
+        `shouldBe` [ ("Standard Cut (120min)", True, [ "1080p x264 8bit ~AAA" ]), ("Unrated Cut", False, [ "1080p x264 8bit ~UNR" ]) ]
+    it "keeps theatrical with the standard cut" $
+      map (\e -> (eLabel e, eStandard e, length (eMembers e))) (analyze (Just 120) [ film, (facts "THE" 7210 23.976 1280 720 8 "x264" "m theatrical 720p") { mFolderChecksum = "FT" }, ext ])
+        `shouldBe` [ ("Theatrical Cut", True, 2), ("Extended Cut", False, 1) ]
+    it "tells two cuts of one name apart by their minutes" $
+      map eLabel (analyze (Just 120) [ film, ext, (facts "EX2" 9000 23.976 1920 1080 8 "x264" "m extended") { mFolderChecksum = "FX" } ])
+        `shouldBe` [ "Standard Cut (120min)", "Extended Cut (128min)", "Extended Cut (150min)" ]
+    it "labels a longer copy with no cut named by its length" $
+      map eLabel (analyze (Just 147) [ facts "A" 8820 23.976 1920 1080 8 "x264" "", (facts "B" 11760 23.976 1920 1080 8 "x264" "") { mFolderChecksum = "FB2" }, (facts "C" 8000 23.976 1920 1080 8 "x264" "") { mFolderChecksum = "FC2" } ])
+        `shouldBe` [ "Alternate Cut (133min)", "Standard Cut (147min)", "Extended Cut (196min)" ]
+  describe "the video a library folder is known by" $ do
+    let inFolder name files act = do
+          tmp <- getTemporaryDirectory
+          let dir = tmp <> "/filebort-videoof-" <> name
+          removePathForcibly dir
+          createDirectoryIfMissing True dir
+          mapM_ (\(f, bytes) -> writeFile (dir <> "/" <> f) (replicate bytes 'x')) files
+          r <- act dir
+          removePathForcibly dir
+          pure (fmap (drop (length dir + 1)) r)
+    it "is the largest of several, which a sample beside the movie is not" $
+      inFolder "largest" [ ("a sample.mkv", 10), ("the movie.mkv", 500), ("movie.nfo", 900) ] videoOf `shouldReturn` Just "the movie.mkv"
+    it "is the first part by its number when they are named as parts" $
+      inFolder "parts" [ ("film cd2.avi", 600), ("film cd1.avi", 500) ] videoOf `shouldReturn` Just "film cd1.avi"
+    it "is the one video, and nothing when there is none" $ do
+      inFolder "one" [ ("film.mkv", 5) ] videoOf `shouldReturn` Just "film.mkv"
+      inFolder "none" [ ("movie.nfo", 5) ] videoOf `shouldReturn` Nothing
   describe "the stamp in movie.nfo" $ do
     it "labels as Kodi shows them" $
       kodiLabelsForGroup

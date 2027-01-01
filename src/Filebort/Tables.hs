@@ -15,6 +15,7 @@ module Filebort.Tables
   ( statements
   , subtitleAuditDdl
   , runtimeAuditDdl
+  , versionChangesDdl
   ) where
 
 import Data.ByteString (ByteString)
@@ -110,6 +111,7 @@ statements =
   , "UPDATE files SET source_name = original_name WHERE source_name IS NULL AND stage = 'staging'"
   , subtitleAuditDdl
   , runtimeAuditDdl
+  , versionChangesDdl
   ]
 
 -- | What `filebort subs-audit` found for each library file and each
@@ -123,3 +125,9 @@ subtitleAuditDdl = "CREATE TABLE IF NOT EXISTS subtitle_audit (\n  file_id    BI
 -- (Filebort.Runtimes).
 runtimeAuditDdl :: ByteString
 runtimeAuditDdl = "CREATE TABLE IF NOT EXISTS runtime_audit (\n  folder_checksum TEXT PRIMARY KEY,\n  tmdb_id         TEXT NOT NULL DEFAULT '',\n  title           TEXT NOT NULL DEFAULT '',\n  expected_sec    INTEGER,\n  actual_sec      INTEGER,\n  compared_sec    INTEGER,\n  verdict         TEXT NOT NULL,\n  part_no         INTEGER,\n  videos          INTEGER NOT NULL DEFAULT 1,\n  detail          TEXT NOT NULL DEFAULT '',\n  checked_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()\n)"
+
+-- | Every time `filebort movie-versions` gave a library folder another
+-- stamp than it had: what it was and what it is. Rows are only added.
+-- .inference/filebort.allium, Versions.
+versionChangesDdl :: ByteString
+versionChangesDdl = "CREATE TABLE IF NOT EXISTS version_changes (\n  change_id       BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,\n  folder_checksum TEXT NOT NULL,\n  tmdb_id         TEXT NOT NULL DEFAULT '',\n  title           TEXT NOT NULL DEFAULT '',\n  was_label       TEXT NOT NULL DEFAULT '',\n  is_label        TEXT NOT NULL DEFAULT '',\n  changed_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()\n)"

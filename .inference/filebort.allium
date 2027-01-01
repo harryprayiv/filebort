@@ -1054,10 +1054,14 @@ rule RuntimeAudit {
     ensures: the name looked at is the one a file was downloaded under where the database
              has it (files.source_name, kept from 2027-01-01 on: a rename and a move write
              over original_name), else the name it has now
+    ensures: the movie's own title and original title are taken out of that name before
+             a cut or a part is looked for in it, so "The Final Cut" (2004) is not a Final
+             Cut and "Deathly Hallows Part 1" is not a part
     -- So for a movie the renamer named before that day, a cut or a part can no longer be
     -- told from its name, and parts are found by their lengths alone.
-    ensures: copies at 29.97 frames a second or more that belong to a movie with several
-             copies are counted and said: they are the ones the versions stage labels wrong
+    -- Until the versions stage was changed (Versions, 2027-01-01) the audit also counted
+    -- the copies at 29.97 frames a second or more in a movie with several copies, the
+    -- ones that stage labelled a longer cut than they are. It no longer says that count.
     -- ON BLADE, 2027-01-01: 7132 folders; 6221 fit, 0 a named cut, 31 a part, 317
     -- short, 543 long, 20 unknown; 41 fast copies in a movie with several copies. What
     -- the first thirty show: the long ones are cuts nobody named, since the names are
@@ -1088,36 +1092,102 @@ rule Index {
     ensures: a folder whose bytes do not hash to the checksum in its name is said (CRC MISMATCH) and
              indexed with the checksum the bytes give
     ensures: --force examines every folder
+    ensures: a folder with several videos is known by one of them: the first part by its
+             number when they are named as parts, and otherwise the largest
+    -- Before 2027-01-01 it was the first by name, which for a movie with a sample or
+    -- an extra beside it could be the wrong one. A folder already indexed is not looked
+    -- at again without --force, so this changes folders that arrive from now on.
     -- DIFFERS: a folder with no ~CHECKSUM in its name is said and passed over. uniDork's insert for
     -- it fails on the NOT NULL key and the batch goes on; the outcome is the same.
 }
 
 rule Versions {
-    -- uniDork: Versions.run, analyze, clusterByCut, qualityScore, editionLabel
-    when: movie-versions
-    ensures: the copies of each movie with more than one are sorted by length brought to film speed
-             (so a PAL copy is the same cut), clustered within 1.5 percent, and each cluster is an edition
-    ensures: the standard edition is the one nearest TMDB's runtime, or the one holding the best copy
-             when no runtime is known; the default version is the best copy of the standard edition
-    ensures: two editions whose lengths round to one minute have one key, and the later is left out
-             (uniDork's insert fails on the key)
-    -- KNOWN WRONG, found on 2027-01-01, and NOT changed yet, because movie-nfo stamps
-    -- what this stage decides into the NFOs Kodi reads and the owner asked for the
-    -- numbers first (RuntimeAudit gives them):
-    --   1. A movie in two files (cd1, cd2) is two folders of one TMDB id, so its parts
-    --      are taken for two copies and each is labelled a cut of its own length,
-    --      "Alternate Cut (58min)". By reading the code.
-    --   2. A folder with two videos is known by its first alone (Library.videoOf). By
-    --      reading the code.
-    --   3. "Brought to film speed" multiplies every length by its frame rate over
-    --      23.976. That is right for a film sped up to 25 frames for PAL and wrong for
-    --      everything else: one two-hour cut at 23.976, 29.97 and 50 frames a second
-    --      came out of clusterByCut and analyze as three editions, "Standard Cut
-    --      (120min)", "Extended Cut (150min)" and "Extended Cut (250min)". Tried in the
-    --      repl and through the real movie-versions on the test library.
-    --   4. The cut a copy is named for ("Director's Cut") is looked for in
-    --      files.original_name, which a rename and a move write over with the library
-    --      name, so it is only ever found for a file indexed where it lay.
+    -- uniDork: Versions.run and qualityScore. NOT uniDork's any more: how copies are
+    -- told apart (its analyze, clusterByCut and editionLabel). Changed 2027-01-01 on the
+    -- owner's "Go", after RuntimeAudit gave blade's numbers: 31 folders that are parts,
+    -- 41 fast copies in a movie with several, 543 long copies and not one cut named.
+    when: `filebort movie-versions [--show=N]`
+    ensures: only movie_editions, movie_versions and version_changes are written. No file is.
+    ensures: a movie with more than one library folder has its folders made into whole
+             copies first:
+                 a folder is one copy, as long as its video plays
+                 a folder that holds the parts (two or more videos named cd1, disc 2,
+                     part 1 and so on) is one copy, as long as its parts together.
+                     RuntimeAudit measures such a folder the same way.
+                 folders that are the parts of one copy are together one copy, as long
+                     as their sum. They are found as RuntimeAudit finds a part: each too
+                     short, of one width, height and codec, and together fitting the
+                     runtime. With no runtime known they are found by their names alone:
+                     one width, height and codec, and each a different part number.
+                 a part left over is no copy and belongs to no cut: its name says a part
+                     and the others are not there or do not add up, or it pairs with a
+                     part that another folder has already been paired with
+    ensures: a copy's length is the length it plays for. A copy at 25 frames a second is
+             taken slowed by 25 over 23.976 only when that is nearer the runtime
+             (RuntimeAudit's own rule, the same function). With no runtime known it is
+             taken slowed only when slowed it is within 1.5 percent of a copy that is not
+             at 25 frames and as it plays it is not. No other frame rate changes a length.
+    -- Before: every length was multiplied by its frame rate over 23.976. One two-hour
+    -- cut at 23.976, 29.97 and 50 frames a second was three editions of 120, 150 and
+    -- 250 minutes.
+    ensures: whole copies within 1.5 percent of one another in length are one cluster.
+             The standard cluster is the one nearest the runtime (TMDB's, else the NFO's),
+             or the one holding the best copy when no runtime is known.
+    ensures: inside a cluster, the copies whose names say a cut (director, extended,
+             unrated, theatrical, ultimate, final cut, remaster, imax) are an edition of
+             that name, apart from the copies whose names say none. In the standard
+             cluster a copy named theatrical stays with the copies that say none, and
+             the edition is then called Theatrical Cut.
+    ensures: the name looked at is the one the file was downloaded under
+             (files.source_name), else the name it has now, with the movie's own title
+             and original title taken out of it first
+    -- Before: files.original_name, which a rename and a move write over, so a cut was
+    -- never found for a file the renamer had named. And the title was left in: every
+    -- copy of "The Final Cut" (2004) would have been a Final Cut.
+    ensures: an edition with no cut named is labelled by its length: Standard Cut (Nmin)
+             for the standard, Extended Cut (Nmin) when longer than it, Alternate Cut
+             (Nmin) when not. A cut's name borne by two editions of one movie gets each
+             one's minutes after it.
+    ensures: the parts of one copy are versions of the edition their copy is in, each
+             labelled "Part k of n" before its quality, or "One of n parts" when its
+             number is not known
+    ensures: parts left over are an edition of their own, "Incomplete (parts)", which is
+             never the standard
+    ensures: the default version is the best copy of the standard edition. A copy in one
+             file wins over parts that score the same; when parts win, the default is
+             their first part. A movie that has only parts left over has the best of
+             them as its default.
+    ensures: two editions with one key (their lengths round to one minute and neither
+             names a cut) are one too many, and the later is left out (uniDork's insert
+             fails on the key)
+    ensures: every folder whose stamp, as Stamp would write it, is not what it was before
+             the run gets a row in version_changes: what it was, what it is, and when.
+             The first --show=N (30) are said, and how many there are.
+    ensures: `filebort version-changes [--show=N]` lists the latest N (40) of them and
+             writes nothing
+    -- A dry run of the pipeline runs this stage as it is: it writes the database only.
+    -- So `filebort movie --dry-run --only=versions,nfo` shows every label that changes
+    -- and every NFO that would be written, and writes no file.
+    -- Tried 2027-01-01 through the real stage on the test library, whose stamps had been
+    -- made by the code before. One movie of 120 minutes with full copies at 2, 25 (115
+    -- minutes) and 30 frames a second and two halves of 59 and 61 minutes: before, four
+    -- editions, "Alternate Cut (10min)", "Standard Cut (120min)", "Extended Cut (150min)"
+    -- and "Alternate Cut (5min)", and the second half with no stamp; after, one edition
+    -- of five versions, the three copies by their quality and the halves as "One of 2
+    -- parts". A folder holding cd1 and cd2 of 45 minutes beside a copy of 90 was one
+    -- edition of two. Two copies downloaded as "Directors.Cut" were "Director's Cut"
+    -- beside a "Standard Cut (100min)". Two copies of a movie called "The Final Cut",
+    -- one at 29.97 frames a second and with its runtime only in its NFO, were one
+    -- standard edition and no Final Cut. Each changed stamp was said once and kept;
+    -- the stage run again said none; movie-nfo --dry-run named the NFOs; no file in the
+    -- library was written (find -newer: none).
+    -- NOT TRIED: blade's library. What it will do there is known only from
+    -- RuntimeAudit's counts: the 31 parts stop being cuts, the 41 fast copies stop being
+    -- longer cuts, and the 543 long copies stay labelled by their length, since their
+    -- downloaded names are gone.
+    -- NOT BUILT: a way to say by hand which cut a copy is. A file renamed before
+    -- 2027-01-01 has no downloaded name on record, so its cut can only be told by its
+    -- length.
 }
 
 rule Stamp {
@@ -1125,7 +1195,11 @@ rule Stamp {
     when: movie-nfo
     ensures: every library movie.nfo carries <hasvideoversions>, <videoassettitle> and, on the default,
              <isdefaultvideoversion>, as its movie's versions call for, and loses them when it has none
+    ensures: the title is the edition's label when the edition has one copy, the version's
+             when the movie has one edition, and both otherwise; two versions of one
+             quality keep their checksum
     ensures: a file is written only when its text changes, beside itself and renamed into place
+    ensures: --dry-run says which files would be written and writes none
 }
 
 rule Artwork {

@@ -264,4 +264,25 @@ main = do
     (asked (snd chose) == [ "POST video/v1/art-set file\t4\nkind\tposter\npath\t/a.jpg\n" ] && map _.offers (fst chose).detail == Just [])
   check "a file is sent through the renamer again by its id alone" (asked (snd (update Again cared)) == [ "POST video/v1/again file\t4\n" ])
   check "none of these is asked with no file on show" (asked (snd (update Again both)) == [] && asked (snd (update (SubFetch [ "en" ]) both)) == [] && asked (snd (update (ArtOffers "poster") both)) == [])
+  -- filebort-desk.allium, ShowsAreWhereTheyWereLeft and PicturesAreKeptByTheBrowser
+  let twoShows = desk "12\tChernobyl\t2019\t5\t1\t5\t40\n13\tDark\t2017\t26\t3\t26\t41\n"
+  let tv = fst (update (Go TvTab) both)
+  let showsIn = fst (update (GotShows tv.seq twoShows) tv)
+  let down = fst (update (Scrolled RowsPane 5000.0 800.0 40000.0) showsIn)
+  let inAShow = case Data.Array.head down.shows of
+        Nothing -> down
+        Just aShow -> let within = fst (update (OpenShow aShow) down) in fst (update (GotEpisodes within.seq (desk "")) within)
+  let closing = fst (update CloseShow inAShow)
+  let back = fst (update (GotShows closing.seq twoShows) closing)
+  let elsewhere = fst (update (Go MoviesTab) inAShow)
+  let returned = fst (update (Go TvTab) elsewhere)
+  let again7 = fst (update (GotShows returned.seq twoShows) returned)
+  check "a new list of shows starts at its top" (showsIn.resume == 0.0 && showsIn.rowsAt == 0.0)
+  check "a list says where it is scrolled to" (down.rowsAt == 5000.0)
+  check "a show's episodes start at their top" (inAShow.resume == 0.0 && inAShow.open /= Nothing)
+  check "back from a show, the list of shows is where it was left, with its rows there"
+    (back.resume == 5000.0 && back.rowsAt == 5000.0 && back.wins.rows == down.wins.rows && back.left == Nothing && back.rev.rows /= inAShow.rev.rows)
+  check "after another tab, the list of shows starts at its top" (again7.resume == 0.0 && again7.left == Nothing)
+  check "a picture set from the page is asked for again, and one that was refused is not"
+    ((fst (update (ArtDone (desk "ok\n")) cared)).art == cared.art + 1 && (fst (update (ArtDone (Left "400: no")) cared)).art == cared.art)
   log "filebort-desk: Model cases passed"

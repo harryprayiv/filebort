@@ -1,6 +1,6 @@
 # filebort handoff
 
-Written 2026-12-27, last changed 23:20 on 2026-12-28. The spec is `.inference/filebort.allium`; its DIRECTION section holds the same decisions and plan as this file, and the two must be changed together. The music half has a spec of its own, `.inference/filebort-music.allium`, which is nixtune's catalog spec carried over.
+Written 2026-12-27, last changed 12:00 on 2026-12-31. The spec is `.inference/filebort.allium`; its DIRECTION section holds the same decisions and plan as this file, and the two must be changed together. The music half has a spec of its own, `.inference/filebort-music.allium`, which is nixtune's catalog spec carried over.
 
 ## What filebort is
 
@@ -254,6 +254,34 @@ Built 23:20 in answer, not yet built or run by Harry. (1) `Release.normalize` no
 
 The old dashboard: the fleet's Grafana providers have `disableDeletion = true`, so a dashboard whose file is gone stays in Grafana's own database as an ordinary dashboard. It is removed by hand in Grafana (the dashboard's settings, Delete). The video panels being empty is not explained yet: commands were given to see whether the file is written, whether the node exporter has the directory and whether Prometheus has the series.
 
+19:02 on 2026-12-29, from Harry: the whole fleet is updated and working, the old "Music catalog" dashboard is gone after a reboot of blade, and neoblade-config's `flake.nix` now takes filebort from `github:harryprayiv/filebort` and nixtune from `github:harryprayiv/nixtune` (main; the mixer branch was rebased onto it, with player features added that are not the catalog's). So a change to filebort now reaches blade by being pushed to GitHub and `nix flake update filebort` in neoblade-config; the `git+file` steps earlier in this file are history. Whether the 23:20 matching change of the 28th is in what blade runs was not said.
+
+19:17 on 2026-12-29, the `shelve:` comparison on blade, from the journals of both units: 3648 different lines from nixtune-catalog, 616 from filebort; 67 of filebort's are not among nixtune-catalog's, and 3099 of nixtune-catalog's are not among filebort's. The 3099 says little: the old journal covers weeks and a queue that has since been emptied and refilled. The 67, read from a paste whose lines were cut at the width of his terminal: 4 summary lines and 4 "and N more" lines (counts, which differ from pass to pass); 27 lines for the `.ape` files of one Goldberg Variations recording (Guillou), each "waits for the next pass: it could not be fingerprinted" with the reason cut off; 26 "HELD in the renamed directory, not copied" lines for files already in Renamed that carry Picard's " (1)", " (2)" numbers (Aya Hamada's Goldberg Variations, and two of Bezuijen's), which is `Shelve`'s rule for a crowded name whose sound AcoustID does not know; 6 "left in the queue" lines for a Jim Hall album AcoustID knows only at another length. No line among the 67 names a file differently from nixtune-catalog. Not read, because cut: the end of every line, so the reason fpcalc gave for the `.ape` files and the last counts of the summary lines. The last summary line seen: would have taken in 389 from the queue, 389 with tags written from their sound, 92 copied into the library, 0 duplicates, 56 not copied.
+
+Sent 19:30 on 2026-12-29: `hosts/blade.nix` made from the one Harry attached that day, with `services.filebort.music.shelving.dryRun = false` and its comment changed, and nothing else changed. Not yet applied. Real shelving has not run anywhere; its first pass on blade is the first measurement.
+
+19:57 on 2026-12-29, from Harry on blade: music shelving is running for real, the first time anywhere. Seen so far, from the journal of that boot, the pass not yet finished: 86 `shelve: took in` lines (50 files of a Jazz Masters compilation, 17 of Jim Hall's Live Vol. 2-4, 1 of Vieux Farka Toure's Les Racines, 10 of a Chico Hamilton Quintet album, 8 of Jim Hall in Berlin), every one with its tags written from its sound and a checksum in its name; 0 lines of HELD or left in the queue; no line with denied, cross-device, read-only or could not. Not seen yet: the pass's line of counts, any `[COPY]` line into the library, any FAILED line.
+
+Read out of those 86 lines, for Harry to judge, none of them a fault of the move itself. (1) The Chico Hamilton download of ten tracks was placed on MusicBrainz's "Complete Studio Recordings (2006)" by The Original Chico Hamilton Quintet, as tracks 1 to 5 and 11 to 15: the recordings are those, the release is not the one downloaded, and the folder has a gap. (2) Jim Hall's Live Vol. 2-4, one download, went to three folders, "(Volume Two)", "(Volume Three)", "(Volume Four)", each numbered from 1; its tracks 07 and 14 were not among the lines yet. (3) Two titles of Jim Hall in Berlin came out doubled, "My Funny Valentine, My Funny Valentine" and "Blue Joe, Blue Joe"; the title is MusicBrainz's `title` field as given (`Ask.hs`), not put together here, and whether MusicBrainz has it so was not checked (its site refuses the fetch from here). (4) The folder for Vieux Farka Toure has no accent while the tag written has one.
+
+The dry run's last line of counts, whole (19:17): 389 would be taken in, 389 with tags written, 92 copied, 0 duplicates, 56 not copied for having the same sound under other bytes, 161 left in the queue, 84 held in Renamed because their sound is not what their tags say, 0 failed, 7732 already in the library, 1852 under names that are not taken, 5 waiting, 2783 in Renamed still waiting for a checksum.
+
+The `.ape` files of the Guillou Goldberg Variations: fpcalc (chromaprint 1.6.1) ends with 2, "Could not open the input file (No such file or directory)". Not explained. It is fpcalc that cannot open a path the catalog gave it, so it is either the name (a character that does not show in the journal) or the file not being where the walk listed it. Commands were given to list the folder with its names escaped and to run fpcalc on one file by hand. The Aya Hamada files are held by `Shelve`'s rule for a name that has numbered copies beside it and a sound AcoustID does not know, as read on the 29th.
+
+20:09 on 2026-12-29, from Harry on blade. (1) fpcalc run by hand on the Guillou "var. 5.ape" prints a length (45 s) and a fingerprint, and `ls -b` shows the names plain. So fpcalc reads `.ape` and the names are sound. The 27 "could not open the input file" lines covered tracks 06 to 32 and none of 01 to 05, which is what a folder moved away part of the way through a pass leaves; Harry was moving folders between the queue and `torrents/Complete` on the 28th. Taken as that, not as a fault. Not proven: no such line has been seen since, and none is in the journal of the boot real shelving runs in. (2) DECIDED by Harry: a download whose recordings MusicBrainz has on another release is filed on that release, compilations included ("I don't mind if compilations go into their original album. I like that actually."). The Chico Hamilton result stands. (3) The doubled titles ("My Funny Valentine, My Funny Valentine") are left as MusicBrainz gives them. Taking "X, X" for "X" here would spoil titles that are written so ("Monday, Monday", "Corrina, Corrina"). (4) The real pass had not ended: no line of counts yet, `[COPY]` 0, FAILED 0.
+
+22:26 on 2026-12-29, from Harry on blade: the first real shelving pass ended. Its line of counts: took in 350 from the queue (350 with tags written from their sound), copied 432 into the library, 0 duplicates, 58 not copied for having the same sound under other bytes, 161 left in the queue, 84 held in Renamed because their sound is not what their tags say, 31 FAILED, 7732 already in the library, 1852 under names that are not taken, 0 changed too lately, 5 waiting for the next pass, 2799 in Renamed still waiting for a checksum. In the journal: 25 `[COPY]` lines and 25 FAILED lines (the journal lists only some and says "and N more"), 5 "could not be fingerprinted" lines. NOT A PASS YET: the 31 failures and the 5 fingerprint lines have not been read. Commands were given to bring the FAILED lines whole to winsmuth.
+
+22:37 on 2026-12-29, the failures read whole (Harry's `music-failed.txt`, 30 lines). (1) All 25 FAILED lines listed are one album, Zhu Xiao-Mei's Goldberg Variations in `Bach Goldberg Variations (1928-1996)/102 Xiao-Mei (Mirare, 1990)`, placed on "Variations Goldberg, BWV 988 (2007)" by "Jean-Sebastien Bach; Zhu Xiao-Mei", and all give one reason: "the tags did not read back as they were written, so the download was left as it is" (`Shelve.rewritten`, the comparison `taggedFrom now target /= tagged`). The album has 32 tracks and one could not be fingerprinted, so the 31 counted are taken to be this album alone; the six not listed were not seen. Nothing was lost: the file with new tags is written beside its destination, compared, and removed when the comparison fails, and the download stays in the queue. WHICH tag differs is NOT KNOWN. Not reproduced here with ffmpeg 6 on a made-up file carrying that artist, title and the usual old tags. It needs the tags of one of the real files; the ffprobe command was given. (2) The 5 fingerprint lines are not the `.ape` case: one is "Not enough audio data" (Varsano, `02. Vars. 16 to 30 - Aria.flac`), four are "Invalid data found when processing input" (Xiao-Mei `05 - Variation 4.flac` and three files of `Dance Classics - Volume 43-44/CD2`), which is ffmpeg saying the file is damaged. KNOWN GAP: such a file "waits for the next pass" and is fingerprinted again on every pass for ever; it should be held with its reason after it has failed the same way. Not built.
+
+22:44 on 2026-12-29, from Harry on blade. (1) The tags `01 - Aria.flac` of the Xiao-Mei album came with are ordinary: TITLE, ALBUM, "ALBUM ARTIST" and album_artist (both Zhu Xiao-Mei), ARTIST, GENRE, TOTALTRACKS=32, DATE=2007, track=01. So the difference at read-back comes from what was written, not from what was there. SUSPECTED, NOT SHOWN: the artist written has two names joined with "; " ("Jean-Sebastien Bach; Zhu Xiao-Mei"), no file that passed that night is known to have had one, and a newer ffmpeg than the 6.x tried here may write a ";" value as two comments and read them back joined without the space. A two-command test on blade was given (write a FLAC with artist "One; Two", read it back). Whatever the cause, `Shelve.rewritten`'s message should name the tag and both values; it says only that they differ. Not built. (2) `flac -t` on `05 - Variation 4.flac`: LOST_SYNC after 2322600 samples, "ERROR during decoding". The file is damaged; fpcalc was right.
+
+22:46 on 2026-12-29, from Harry on blade: ffmpeg 9.1 writes artist "One; Two" into a FLAC and reads it back as "One; Two". The semicolon was not the cause; that suspicion was wrong.
+
+FOUND 23:10 on 2026-12-29, by reading `Probe.factsFrom` and shown here with ffmpeg 6: the file came with two tags for the album artist, `ALBUM ARTIST` and `album_artist`. ffmpeg puts a new value in place of the tag of exactly the name it is given (`album_artist`) and leaves `ALBUM ARTIST` with the old value. The catalog reads a tag by its name with case and punctuation taken out (`Probe.normal`: both are "albumartist") and keeps the first it meets, which was the old one. So the new file read back as album artist "Zhu Xiao-Mei", not what was written, and `Shelve.rewritten` refused it, rightly: the file would have gone into the library saying two things. Shown here: a file with those tags, written with a plain ffmpeg retag, read by `Probe.probe` gives `Just "Zhu Xiao-Mei"`. Any download that carries a tag under a second spelling was going to fail this way.
+
+Built 23:20 in answer, not yet built or run by Harry. (1) `Retag.retag` takes ffprobe's path as its first argument, lists the names of the tags the file has (`ffprobe -of default=nw=1`, `Retag.namesIn`) and removes every one that says what a written tag says under another spelling (`Retag.staleNames`: the same name once case and punctuation are out, and not the same name to ffmpeg, which goes by case alone). `Catalog` passes `ffprobePath`. If the names cannot be listed the tags are written all the same and the read-back still decides. (2) `Shelve.rewritten`'s refusal says which tags differ and both values (`Shelve.differing`): "album artist read back as "X", written as "Y"". 413 tests, 0 failures, no warnings (GHC 9.4.7); one of the three new tests writes a FLAC with blade's file's tags, retags it and reads it back with `Probe`, and is marked pending where ffmpeg and ffprobe are not on the PATH (likely so in the Nix build). Nothing removed. One more ffprobe run for each file whose tags are written.
+
 What is left before a release, in order, and whose move each is:
 
 1. Harry: `filebort keys`, and section E2, the real run on links. These are the last tests on winsmuth.
@@ -269,6 +297,8 @@ Also seen: `[subs]` passes over eight buffer folders that are gone; `[move]` wil
 Not tried: the music side with fpcalc, AcoustID, MusicBrainz or Essentia; the music api over HTTP; parity; any unit started; the real TMDB, subdl, fanart.tv (`filebort keys` asks all three); probing and matching a real download (section D, when one is waiting); a whole dry run (section E); a move across two file systems; the systemd unit and the root wrapper; the NAS; blade.
 
 Changed at 12:20: `backup` counts, lists and prunes only dumps named for its own database (`NAME-YYYYmmdd-HHMMSS.dump`), so a folder shared with uniDork's dumps loses none of them. Found while writing the procedure below: uniDork's dev shell exports `UNIDORK_BACKUP_DIR`.
+
+10:36 on 2026-12-31. Harry asked for the dashboard to show the titles last named in movies, TV and music, and for the catalog, the renamer and nixtune's index to read as one page. Built in the workspace from `main` at `861ee18`, sent as seven whole files counting this one, not yet applied or run on blade as far as is known: `src/Nixtune/Catalog/Report.hs` (`recent`, `recentKept`, `label`, `recentLines`), `src/Nixtune/Catalog/Catalog.hs` (`recount` reads the ten newest lots from `shelved`), `src/Filebort/Upkeep.hs` (`metrics` writes the ten newest movies and the ten newest seasons), `test/ReportSpec.hs` (six new examples), and the two specs (`VideoRecentlyNamed` in `filebort.allium`, `StatusRecentlyShelved` in `filebort-music.allium`). The new series are `filebort_video_recent{kind="movie"|"tv",title}` and `nixtune_catalog_recent{title}`, each with the time in seconds as its value. Tried: `filebort db-init` and `filebort metrics` against PostgreSQL 16 with rows put in by hand; a real node exporter read the file with no scrape error; the music query was run in psql against the real schema; 419 examples pass and a forced full recompile with GHC 9.4.7 has no warnings. Not tried: the catalog's own status file with the new lines in it, and anything on blade. The dashboard that reads the series is `hosts/blade-dashboards.nix` in neoblade-config, sent in the same reply; its tables were evaluated and not seen drawn. Offered and not built: the catalog asking the index to walk the library after it shelves new music. Today the index learns of new music at its daily walk or when a room's page asks, and the dashboard's "Newest music indexed" shows the gap.
 
 ## Step 0: test it on winsmuth
 
@@ -695,6 +725,141 @@ wc -l /home/bismuth/shelve-old.txt /home/bismuth/shelve-new.txt
 
 `diff` should print nothing. Shelving stays in its dry run (`shelving.dryRun = true` in `hosts/blade.nix`) until that has been read.
 
+## The desk (2026-12-31)
+
+Harry asked for a way to flag media that is wrong as he comes across it, to favorite tracks, to edit tags as he did in iTunes with the database, the file and the file's name all following, and for one web app over both libraries that he can open on his Android TV, built on Deku. `.inference/filebort-desk.allium` is the spec for all of it and was written with the code. Read it before changing any of this.
+
+What exists:
+
+- `filebort music desk` (`src/Nixtune/Catalog/Desk.hs`), port 8612: marks, tag edits, quarantine and restore for music. The api stays read-only; this is a second process and port. Tag edits go through kid3-cli into a copy of the file, the copy is probed and must have the same audio id and read back every field as asked, and only then does it replace the file (`TagEdit.hs`). Then the catalog's row is stored and, unless `--keep-names`, the file is renamed by Tidy's own plan and log. `/v1/undo` puts a batch back.
+- `filebort desk` (`src/Filebort/VideoDesk.hs`), port 8613: marks, lists of movies, shows and episodes, the pending list with the resolver's offers, `movie-assign` over HTTP, posters by file id, quarantine and restore by rename only.
+- `src/Nixtune/Catalog/Marks.hs`: one `marks` table and one set of five endpoints, used over both databases. A music mark is on an audio id, a video mark on a file id, so a mark survives every rename.
+- The api gained three read-only things: `POST /v1/values`, and `audio` and `without` lines in `/v1/query`.
+- `packages/filebort-desk/`: the page. `Desk.Model` is the whole behaviour as a pure `update`; `Desk.Run` is the only module that performs a request; `Desk.View` only draws. `test/ModelSpec.purs` runs in the Nix build under node.
+- `nix/module/desk.nix`: `services.filebort.desk`. It turns on the two desk units and the api for whichever halves are enabled and serves the page with nginx on port 8610, passing `/music/`, `/video/` and `/catalog/` on. `allowFrom` is empty by default and nothing is opened.
+
+MPD indexes a folder whose name starts with a dot (tried with 0.23.14), so the music desk writes `.mpdignore` holding `*` at the top of the quarantine folder before it moves anything in, and moves nothing if it cannot. A player drops a file taken out at its next update.
+
+A file taken out of the video library has the stage `quarantined` in `files`. No stage reads that word. `filebort pending` and the status file's recent titles do not know it yet and can still list such a file.
+
+Tried in the workspace: the Haskell with GHC 9.4.7 (zero warnings, 451 examples), both desks against PostgreSQL 16 with real files and kid3-cli 3.9.5, the page in headless Chrome doing a batch genre edit with undo, marks, a quarantine and a restore, and the modules evaluated against nixos-unstable for both halves, each half alone and the desk off.
+
+Not tried: `nix build .#filebort-desk` itself, the units on a machine (nginx, sandboxes, the firewall rule), kid3 as nixpkgs builds it, `/v1/assign` against TMDB, an Android TV, a library of real size.
+
+### The second pass, 2026-12-31 evening
+
+Harry used it for a day. What he reported, and what was done:
+
+- The tag boxes lost the cursor while he typed. Cause, reproduced in headless Chrome: a batch being written redrew the whole side panel every 700 ms and, when done, reloaded the list with nothing chosen. The boxes are now redrawn only when the selection changes (`choose` in `Desk.Model` is the one function that changes it), the batch has its own part of the page, and a finished batch reloads the list keeping what is chosen and typed. Rule `PageKeepsTheCursor`.
+- No way to assign an episode by hand. Now `filebort tv-assign FILE SHOW SEASON EPISODE[,EPISODE]` (`Stages.assignEpisode`), the desk's `/v1/assign-episode`, and `/v1/assign-show`, which takes a show and files and reads each file's season and episode from its name with the resolver's own code (`Stages.assignShow`). Both refuse a file that is not waiting (`Stages.waiting`), and both ask TMDB once more when the kept season lacks the episode (`Store.forgetSeason`).
+- TMDB searched from the page: `/v1/search` by title or IMDB id (`VideoDesk.searchRows`), `/v1/season`.
+- Stills: `/v1/still/ID/N` and `/big`, ffmpeg with the seek before the input, two at a time, kept by the browser for a day. The unit gets `FILEBORT_FFMPEG`.
+- One file shown whole: `/v1/file`, and in the page `detailOf` in `Desk.View`. A movie's card and an episode's row now open the file; the small round control on each chooses it for marking several at once. Under Review, unplaced movies and the new list of unplaced episodes open the same view.
+
+Moved: the TMDB number box that was under Review is now inside the file's own view.
+
+### The third pass, 2026-12-31 19:00
+
+Harry had a mini series that TMDB holds as one movie. Its three files came in by the TV queue, so the renamer read them as episodes and the desk refused his movie id.
+
+- A waiting file's kind is now the person's to say (rule `KindIsThePersonsToSay`). `Stages.waiting` no longer asks the kind. `Stages.sayMovie` and `Stages.assignEpisode` call `Stages.requeue`, which moves the file and the files beside it that carry its name to the other queue by a rename, and `Store.movedQueue` moves its row and its probe cache with it. Then `Store.sayMovie` or `Store.sayEpisode` sets `media_kind`, removes the other kind's matches and writes the manual match.
+- The file has to move. Tried with the real stages: with only the match written, `movie-rename` said "SKIP: outside root" for files lying in the TV queue. Each rename stage takes only what is under its own queue.
+- In the page the file's view asks "A movie" or "An episode of a show" (`SayKind`, `Detail.as`), and searches TMDB for that kind.
+- Several files said to be one movie each get a folder of their own ending in their checksum. Nothing names them part 1, 2, 3: the naming format has no part.
+- `filebort movie-assign` on the command line is unchanged: it writes the match, does not check that the file is waiting, and does not move it. `filebort tv-assign` goes through `assignEpisode` and so does move a movie-queue file.
+- Stills are now the first keyframe at or after the point, 240 wide, with keyframes only decoded; `/big` is the file's own width up to 1920. After the last keyframe the frame at the point is decoded instead. `VideoDesk.stillArgs` says why.
+
+Not done in that pass, and asked for: anything in nixtune (the heart and flag, and the playback position and lyrics drift Harry reported); windowed lists in the desk's page, which is how nixtune's page stays fast (`sliceFor` and the spacer rows in its `Library.purs`); sending a library file back through the renamer after its match is said again (rule `MatchSaidOfALibraryFile` says why it is refused today).
+
+### The fourth pass, 2026-12-31 19:38
+
+- Any file can be said again, not only a waiting one (rule `AnyFileCanBeSaidAgain`). `Stages.placeable` replaces `waiting` and refuses only a missing file. `Stages.requeue` takes the file's stage: a waiting file takes every file beside it that carries its name, a file from the library, the buffer or quarantine takes its subtitles only, and `Store.movedQueue` makes the row waiting at the new path. `VideoDesk.sentBack` and `leftBehind` then move what the file left (its NFO and pictures, or its whole folder when that was the movie's own) to quarantine.
+- A held file's row now says where it is (`PathIsWhereTheFileIs`): `takeOut` writes the held path, `putBack` the old one, and `prepare` puts right rows held before. `desk_quarantined` has a fourth state, `requeued`.
+- `/v1/assign-show` keeps the show as `files.hint_show_tmdb_id` on every file it is given (`Store.sayShow`), whether or not the episode can be read. `/v1/pending-episodes` returns the hint and the show's name.
+- `/v1/search` takes `tmdb N`. In the page a number alone in the search box is a TMDB number.
+- Tags are written to `.ape` and `.wv`. An `.ape` file's audio id changes with its tags, because ffmpeg counts the tag at the end of the file into the last packet, so `TagEdit` falls back to comparing the decoded sound after checking the file still has the catalog's id; marks follow to the new id and an undo asks by the current id.
+- The page has a console (`State.log`, `noted`, the `.console` panel), files can be chosen under Review, and held files open to be identified.
+
+Asked for in that message and not built: editing which copies of a movie Kodi shows together as versions. `Filebort.Versions` and the `movie-versions` and `movie-nfo` stages make those for files the renamer named; nothing in the desk reads or writes them, and a copy from before the renamer is not in its table. Read `src/Filebort/Versions.hs` and `Library.hs` first.
+
+### The fifth pass, 2027-01-01
+
+Harry: the page felt sluggish and looked bad on his phone; take nixtune's lists as the model.
+
+- The three columns, the track list and the card lists draw only what is in view (rule `PageDrawsOnlyWhatIsSeen`). `Desk.Model.windowFor` is nixtune's `sliceFor` with the row height left to the stylesheet: it works from how far the list is scrolled as a share of its height. `Desk.View.windowOf` draws the window between two spacers whose height is a multiple of the list's `--pitch`. Cards are held twelve to a group and windowed by groups; `desk.css` works a group's height out from the list's width.
+- More tracks and movies come by scrolling (`Scrolled` in the model). There is no "Show more" button.
+- A column is redrawn only when its values change (`column` in the model), and a chosen value changes class through `rev.sel`.
+- Find searches 350 ms after the last letter (`TypeQ`, `Paused`). The Find button is gone; Enter still searches at once.
+- `Desk.View.keepFocus` gives a redrawn row its focus back, through Deku's `Self` attribute and a zero timeout. The key of the focused row is a `Ref` made in `Main`, outside the state.
+- The page is a shell as tall as the screen; on a narrow screen the columns are swiped between, a track is two lines, and what is chosen is a sheet at the foot (rule `PageFitsAPhone`).
+- The desks' database sessions have JIT off (`Marks.prepare`). That alone took a page of movies from 0.43 s to 0.02 s.
+
+### The sixth pass, 2027-01-01: the renamer
+
+Harry asked for four things and for manuals: read `1x03` and every other common form of an episode's name; go back through the movie and TV libraries for subtitles that are there and correct; find movies whose length differs from the expected one, with multi-part movies in mind, as a dry run that only gives the database correct data first; and whether the naming schemes are configurable.
+
+- **Episode names** (`Filebort.Episode`: `refOf`, `looseEpisode`; rules `EpisodeForms`, `EpisodeWithoutSeason`, `SortSeesARun`). `1x03` was already read between dots or spaces and was not read in brackets. Of 70 forms tried, 28 were read before and 62 are now. A name with an episode and no season ("Show - 03", "Part 3", "3of6") is that episode of the show's one season, and waits with a `tv-assign` command said when the show has several (`Resolve.SeasonUnknown`). `Tmdb.Series` has the show's season numbers for that. The sorter takes three or more files numbered under one title for TV.
+- **Subtitles** (`Filebort.SubCheck`, pure; `Filebort.SubAudit`; rules `SubtitleRead`, `SubtitleAudit`, `SubtitleFetch`). `filebort subs-audit` writes the table `subtitle_audit` and no file. `filebort subs-fetch` asks subdl for what is missing, movies and episodes, and reads each file against the video before keeping it. The rename stage and `movie-subs` now check the same way and no longer fetch a language the video carries inside. subdl saying no is said with its reason; uniDork's reader took it for "not found".
+- **Runtimes** (`Filebort.Runtimes`; rule `RuntimeAudit`). `filebort movie-runtimes` writes the table `runtime_audit` and nothing else.
+- **`files.source_name`**: the name a file was downloaded under, kept from now on. `original_name` is written over by a rename and a move.
+- **Naming schemes**: they are configurable and were before this pass. `services.filebort.video.movies.format` and `tv.format` (`FILEBORT_FORMAT_MOVIE`, `FILEBORT_FORMAT_TV`); blade sets neither, so it runs on the defaults, which are uniDork's. Music names are not configurable: `Nixtune.Catalog.Name` is the Picard script, in code.
+- **`docs/MANUAL.md`** is new: how to use filebort, by task.
+
+Found and NOT changed, because `movie-nfo` stamps what `movie-versions` decides into the NFOs Kodi reads, and Harry asked for the numbers first. They are in the spec under `Versions`:
+
+1. The parts of a movie in two files are taken for two cuts.
+2. A folder with two videos is known by its first.
+3. `Versions.normalizedSeconds` multiplies a length by its frame rate over 23.976, so a copy at 29.97 frames a second is labelled "Extended Cut (150min)" beside a 120 minute copy of the same cut. Measured.
+4. The cut a copy is named for is looked for in `original_name`, which the move has written over.
+
+`filebort movie-runtimes` on blade says how many copies each of these touches. The fix is `Versions.analyze` taking lengths the way `Runtimes.compared` does, parts as one copy, and `source_name` for the cut's name.
+
+Not tried: subdl itself (a stand-in answered from files), Harry's library, and a date-named daily show, which is not read at all.
+
+### The seventh pass, 2027-01-01 07:12
+
+Harry ran the sixth pass on blade and sent what it printed, with a failed genre edit from the desk and three asks: a way to edit a title's subtitles and artwork, a way to send a title back through the queue to pick up what uniDork left out, and that filebort sees the `.srt` that came with a video, ignores it and scrapes for one.
+
+What blade's run showed is in `filebort.allium` under `RuntimeAudit`, `SubtitleAudit` and `SubtitleFetch`. In short: 7132 movie folders, 6221 fit, 31 parts, 317 short, 543 long, 0 named cuts, 41 fast copies; subtitles mostly missing for `es` and `th`; subdl answered and one subtitle was written; 44 episode files named `1-10 Title` were not read.
+
+- **Genre edit** (`TagEdit.spare`, rule `EditLeavesOneValue` in the desk's spec): a FLAC holding GENRE twice could never read back as one value, because kid3 sets the first and leaves the rest. The extra values are taken out first.
+- **`1-10 Title`** (`Episode.leadingPair`): read for a file in the TV queue, and by the sorter for three or more such files.
+- **A download's own subtitles** (`LocalSubs.own`, `namedLang`, `harvestLocal`; rule `LocalSubtitles`): whose a subtitle is, and its language from its name or else its words. Before, an unlabelled `.srt` became `base.und.srt` and the language was fetched anyway, and a season's first episode took every episode's subtitles.
+- **`loose`** is a fifth answer of the audit, and **`filebort subs-adopt`** renames those.
+- **`filebort again FILE_ID...`** (`Stages.again`, `matchOf`; rule `Again`).
+- **The desk** (`VideoDesk`: `/v1/file` now lists subtitles and pictures; `/v1/sub-name`, `/v1/sub-out`, `/v1/sub-fetch`, `/v1/art/ID/KIND`, `/v1/art-offers`, `/v1/art-set`, `/v1/again`; the page's `careOf`). `SubAudit.fetchOne` is the one place a subtitle is fetched and checked, for the run and for the desk.
+
+`Versions` was not changed in this pass. It is in the eighth.
+
+Not built, in the order I would take them: the heart and the flag on nixtune's own page (the music desk's `/v1/mark` is what it would call, through the room's nginx as the api is); the way back through the renamer for a library file whose match was wrong; windowed lists in the page; editing a movie's NFO; a label written into a file's tags.
+
+### The eighth pass, 2027-01-01 10:25
+
+Harry said "Go" to the Versions fix, and that scrolling in Movies and TV "CONSTANTLY jumps when I'm about to click on a title".
+
+**The jump.** Found by reading `Desk.View.keepFocus`, then measured before anything was changed. A row that had the focus was given it again every time its list's window was drawn again, and a browser scrolls to what it gives the focus to. A title that had been opened and closed still held the focus's name, so the next scroll drew the window again and the list was thrown back to that title. Forty turns of the wheel after opening and closing a title in the middle of Movies: thrown back 13 times, ended 180 px from the start. TV the same. The track list had it too (6 times in thirty turns), after a track was chosen. Rules `ListMovesOnlyByTheHand`, `ShowsAreWhereTheyWereLeft` and `PicturesAreKeptByTheBrowser` in the desk's spec were written before the code.
+
+- `keepFocus` gives a redrawn row the focus only when the focus is on nothing or on a list and the row is wholly in view. `focusNow` and `whollySeen` are the two questions it asks the browser; there is still no JavaScript of our own.
+- A list scrolled while the focus is on nothing takes the focus itself (`scrolled`), so Page Down and the arrows go on scrolling after the focused row has left the page. Each list has `tabindex="-1"` for that.
+- Closing a show used to bring the list of shows back near the show only by that same focus, and only among the first 96 shows. It is now kept on purpose: `State.left`, `resume`, `rowsAt`, and `startingAt` in the view.
+- The desk answered every poster with `no-store` and every card is made again when the window moves: 482 picture requests for 9000 px of scrolling. A poster, and the 404 for one that is missing, may now be kept for ten minutes (`keepable 600`, `Api.absentFor`), and the page's poster addresses carry `?v=N`, where N goes up when a picture is set on the desk (`ArtDone`).
+
+After: 0 throwbacks in Movies, TV and tracks at 1500 and 390 px; the list of shows back at exactly where it was; 164 pictures asked for once each and none on the way back up. 92 Model cases.
+
+**Versions.** The four faults are fixed, rule `Versions` in `filebort.allium`, written first.
+
+- `Runtimes.partSets` finds the parts of one copy (by length with a runtime, by name without, and named parts that do not add up are still one longer copy). `judgeGroup` uses it, so the audit and the versions agree. `Runtimes.seeFolder` is the one place a folder is looked at on disk, for both.
+- `Versions.analyze` makes whole copies first, clusters them by the length they play for (`Runtimes.compared`, no frame-rate arithmetic), sets a named cut apart inside a cluster, and puts parts left over in "Incomplete (parts)". `normalizedSeconds` is gone.
+- `Runtimes.withoutTitle` takes the movie's title out of a name before a cut or a part is looked for. The audit uses it too, so a few `cut` and `part` verdicts on blade may differ from the first run.
+- The name is `files.source_name`, else `original_name`.
+- `Library.videoOf` takes the first part by number, else the largest video. Only folders indexed from now on, or with `--force`.
+- `movie-versions` says every stamp that changed and keeps it in the new table `version_changes`; `filebort version-changes` lists them.
+- A movie's runtime for this stage is TMDB's, else its NFO's. Before it was TMDB's only.
+
+533 examples, 0 failures. Tried through the real stage on the test library; what it printed is under `Versions` in the spec.
+
+Not tried: blade. Not built: saying by hand which cut a copy is, which is the only way the 543 long copies on blade get a cut's name, since their downloaded names were written over before `source_name` existed.
+
 ## Where things are
 
 - `README.md`, `LICENSE`: for someone who is not Harry.
@@ -702,9 +867,10 @@ wc -l /home/bismuth/shelve-old.txt /home/bismuth/shelve-new.txt
 - `app/FilebortMain.hs`: the verbs of both sides, the pipelines, the video settings.
 - `src/Filebort/`: movies and TV. `Stages` (probe, resolve, rename, sweep, move), `Library` (index, versions, nfo), `Subdl`, `Art`, `Upkeep` (pending, status, backup, repath), `Recheck` (check-names), `Keys` (keys), `Database` and `Tables` (uniDork's schema and statements), `Tmdb`, `Fetch` (curl, with keys kept off the command line), and the pure parts: `Release`, `Episode`, `Naming`, `Format`, `Resolve`, `Versions`, `Index`, `Nfo`, `Xml`, `VideoFacts`, `LocalSubs`, `Plan`.
 - `src/Nixtune/Catalog/`: music, 28 modules, a copy of nixtune's catalog under the names they have there. `Catalog` (the resident program and its stages), `Settings` (the flags), `Schema` (the tables), `Shelve`, `Name`, `Identify`, `Hear`, `Retag`, `Tidy` (putting new music away and naming it), `Verify`, `Ask`, `Print`, `Verdict` (checking a file's sound against its tags), `Analyse`, `Sound`, `Levels` (measuring), `Api` and `Report` (what a player and Prometheus read), `Machine`, `Pace` (how hard it works), and the tools: `Probe`, `Walk`, `Psql`, `Child`, `Json`, `Flac`, `Crc`, `Ascii`.
-- `test/`: 410 tests, 103 for movies and TV and 307 for music.
-- `nix/module/filebort.nix`: the one module. It imports `music.nix` (`services.filebort.music`) and `video.nix` (`services.filebort.video`), holds `services.filebort.package`, and puts the one `filebort` command on the PATH.
-- `.inference/filebort.allium`: the spec, the decisions, the plan, the test results. `.inference/filebort-music.allium`: the music half's spec.
+- `test/`: 533 examples. `AuditSpec.hs` is the sixth pass's: subtitles read and judged, the audit's answers, the runtime verdicts. `DeskSpec.hs` is the desk's: marks, edit requests, tag edits' pure parts, and where a quarantined video is held.
+- `packages/filebort-desk/`: the desk's page (PureScript, Deku), with its own `default.nix`, `purs.nix`, `spago.yaml` and `spago.lock`.
+- `nix/module/filebort.nix`: the one module. It imports `music.nix` (`services.filebort.music`), `video.nix` (`services.filebort.video`) and `desk.nix` (`services.filebort.desk`), holds `services.filebort.package`, and puts the one `filebort` command on the PATH.
+- `.inference/filebort.allium`: the spec, the decisions, the plan, the test results. `.inference/filebort-music.allium`: the music half's spec. `.inference/filebort-desk.allium`: the desk's.
 - Outside the repository: `flake.nix` and `hosts/blade.nix` for neoblade-config, both held until the tests are done, and `keys-to-blade.sh`.
 
 ## Standing rules for whoever works on this next

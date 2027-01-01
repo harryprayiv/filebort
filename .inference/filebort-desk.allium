@@ -770,7 +770,8 @@ rule PageDrawsOnlyWhatIsSeen {
              a value changes how that value looks and leaves its column where it was scrolled
     ensures: more rows arriving, a batch finishing and marks arriving leave the track list where
              it was scrolled
-    ensures: a row that had the focus when the window moved has it again if it is still drawn
+    ensures: a row that had the focus when the window moved has it again only as
+             ListMovesOnlyByTheHand allows
     ensures: the list is asked for again 350 ms after the last letter typed in Find, with no key
              pressed; Enter asks at once
     -- What was slow before, by reading the code: every value of all
@@ -798,6 +799,76 @@ rule PageDrawsOnlyWhatIsSeen {
     -- NOT TRIED: a real phone, a real television, Firefox. The card
     -- list uses container query units (cqw); a browser without them
     -- would lay the cards out wrong.
+}
+
+rule ListMovesOnlyByTheHand {
+    -- The owner, 2027-01-01 10:25: "scrolling has become unbearable in movies and TV.
+    -- It CONSTANTLY jumps when I'm about to click on a title."
+    --
+    -- Found by reading Desk.View.keepFocus and then measured. A row that had the focus
+    -- was given it again every time its list's window was drawn again, and a browser
+    -- scrolls to what it gives the focus to. A title that had been opened, or a track
+    -- that had been chosen, kept the focus's name after it; so the next scroll drew the
+    -- window again, the title was still among the rows drawn, and the list was thrown
+    -- back to it. Measured in headless Chrome before the change, forty turns of the
+    -- wheel of 300 px each after a title in the middle of the list was opened and
+    -- closed: Movies was thrown back 13 times and ended 180 px from where it began;
+    -- TV the same; the track list 6 times in thirty turns of 200 px.
+    ensures: a list is where the person scrolled it to. Drawing its window again, more
+             rows arriving, marks arriving and a picture arriving move it nowhere.
+    ensures: a row that had the focus when its list's window was drawn again is given
+             the focus again only when nothing else has taken it (the focus is on nothing,
+             on the page itself, or on a list) and the row is wholly in view in its list,
+             so that giving it the focus scrolls nothing
+    ensures: otherwise the focus is left where it is
+    ensures: a list that is scrolled while the focus is on nothing takes the focus itself,
+             so that the keys that scroll go on scrolling it after the row that had the
+             focus has gone out of the page
+    -- So typing in a box is not interrupted by the list being drawn again either: the
+    -- box has the focus, and it keeps it.
+    -- Tried 2027-01-01 in headless Chrome after the change, the same measure, at 1500
+    -- and 390 px wide: Movies, TV and the track list were each moved by the wheel alone,
+    -- forty turns of 300 px ending 12,000 px on (thirty of 200 ending 6,000 on for
+    -- tracks), thrown back 0 times. Page Down twenty times from a card that had the
+    -- focus took the list from 65 to 13,047 and never back. Tab 150 times through the
+    -- cards was on a card or its chooser every time. The focus still went 130 rows down
+    -- the track list through five windows and stayed on a row. Find, typed in with a row
+    -- chosen before it, kept the focus and its text.
+    -- NOT TRIED: a real phone's touch scrolling, a television's remote, Firefox.
+}
+
+rule ShowsAreWhereTheyWereLeft {
+    when: a show is closed, back to the list of shows
+    ensures: the list of shows is where it was scrolled to when the show was opened, with
+             the rows there drawn
+    -- Before, the list started again at its top, and was then scrolled to the show only
+    -- by the focus being given back to its card, and only when the show was among the
+    -- first ninety-six. That way back is gone with ListMovesOnlyByTheHand, so this rule
+    -- takes its place for every show.
+    ensures: a list of shows come to any other way, by another tab or a search, starts at
+             its top
+    -- Tried 2027-01-01 in headless Chrome with 700 shows: the list at 4000 px, a show
+    -- opened and closed, the list at 4000 px again, at both widths. Before the change
+    -- it came back at 3856.
+}
+
+rule PicturesAreKeptByTheBrowser {
+    -- Found 2027-01-01 while measuring the list: the desk answered a poster with
+    -- "no-store", and every card is made again when the window moves, so scrolling
+    -- 9000 px of the Movies list asked for 482 pictures, 200 different ones.
+    ensures: a poster, and the answer that there is none, may be kept by the browser for
+             ten minutes, so a card made again shows its picture without asking for it
+    ensures: a picture chosen on the desk is asked for again the next time its card is
+             drawn: the addresses of the page's posters carry a number that goes up when
+             a picture is set
+    -- A poster changed by a run, not from the page, can be up to ten minutes old in the
+    -- list.
+    -- Tried 2027-01-01, counting what reached the desk while the Movies list was
+    -- scrolled 9000 px down and back up: 164 pictures on the way down, each once, and
+    -- none on the way back. Before: 482 on the way down alone.
+    -- NOT TRIED: through nginx on blade. Its settings for the desk add and hide no
+    -- header (nix/module/desk.nix), so the desk's own line should reach the browser.
+    -- NOT CHANGED: a poster is sent as the file it is, whole, however small the card.
 }
 
 rule DoorsDoNotCompileTheirStatements {
@@ -873,7 +944,7 @@ rule PageIsOnlyItsModel {
     ensures: a reply to a list asked for before the list was asked for again is dropped
     ensures: test/ModelSpec.purs tries update's rules under node in the build, and a case that
              fails stops the build
-    -- 86 cases on 2027-01-01, compiled with purs 0.15.16 from
+    -- 92 cases on 2027-01-01, compiled with purs 0.15.16 from
     -- the 82 packages spago.lock names and no others.
 }
 

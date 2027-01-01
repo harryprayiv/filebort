@@ -1,15 +1,20 @@
 -- | The copies of one movie in the library, sorted into editions (cuts
--- of different length) and versions (the same cut in different
+-- of different length or name) and versions (the same cut in different
 -- quality), and the three Kodi lines an NFO carries for them.
 --
--- Ported from uniDork's Versions and Versions.Stamp namespaces: the
--- same tolerance, the same scores, the same labels.
+-- The scores, the version labels and the stamp are uniDork's (its
+-- Versions and Versions.Stamp namespaces). How copies are told apart
+-- is not, since 2027-01-01: .inference/filebort.allium, Versions.
+-- uniDork took every library folder for a copy, so the two halves of a
+-- movie in two files were two cuts; it multiplied every length by its
+-- frame rate over film's, so a copy at 29.97 frames a second was a
+-- quarter longer than it is; and it looked for a cut's name in a name
+-- the renamer had already written over.
 module Filebort.Versions
   ( MediaFacts (..)
   , Assigned (..)
   , Edition (..)
   , factsFromProbe
-  , normalizedSeconds
   , relativeClose
   , clusterByCut
   , qualityScore
@@ -22,17 +27,23 @@ module Filebort.Versions
   , stripCrcSuffix
   ) where
 
-import Data.List (sortOn)
+import Data.Char (isAlpha)
+import Data.List (nub, sortOn)
+import Data.Maybe (isJust, listToMaybe, mapMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Filebort.Nfo (escapeXml)
+import Filebort.Runtimes (Parts (..), Seen (..), compared, cutLabels, cutNamed, partNumber, partSets, tolerance)
 import Filebort.VideoFacts
 
+-- | One library folder of a movie.
 data MediaFacts = MediaFacts
   { mFolderChecksum :: !Text
   , mCrc :: !Text
   , mSize :: !Integer
   , mDuration :: !Double
+  -- ^ the seconds it plays for; of its parts together when the folder
+  -- holds the parts (mWhole)
   , mFps :: !Double
   , mWidth, mHeight, mBitDepth :: !Int
   , mVideoCodec :: !Text
@@ -40,6 +51,11 @@ data MediaFacts = MediaFacts
   , mAudioCodec :: !Text
   , mAudioChannels :: !Int
   , mRawName :: !Text
+  -- ^ its video's name as it was downloaded, where that is known, with
+  -- the movie's own title taken out (Runtimes.withoutTitle): a cut and
+  -- a part are looked for in it
+  , mWhole :: !Bool
+  -- ^ the folder holds the parts of the movie, counted together
   }
   deriving stock (Eq, Ord, Show)
 
@@ -60,9 +76,11 @@ data Edition = Edition
   }
   deriving stock (Eq, Show)
 
-factsFromProbe :: Text -> Text -> Probed -> MediaFacts
-factsFromProbe folder raw p =
-  MediaFacts folder (pCrc p) (pSize p) (pDuration p) (vFps v) (vWidth v) (vHeight v) (vBitDepth v) (vCodec v) (vBitRate v) (maybe "" aCodec a) (maybe 0 aChannels a) raw
+-- | A folder's facts: its checksum, the name to look in, the seconds
+-- it plays for, whether those are of its parts together, and its probe.
+factsFromProbe :: Text -> Text -> Double -> Bool -> Probed -> MediaFacts
+factsFromProbe folder raw seconds whole p =
+  MediaFacts folder (pCrc p) (pSize p) seconds (vFps v) (vWidth v) (vHeight v) (vBitDepth v) (vCodec v) (vBitRate v) (maybe "" aCodec a) (maybe 0 aChannels a) raw whole
   where
     v = pVideo p
     a = primaryAudio p
@@ -71,25 +89,17 @@ referenceFps, sameCutTolerance :: Double
 referenceFps = 24000 / 1001
 sameCutTolerance = 1.5e-2
 
--- | A running time brought to film speed, so that a PAL copy (25
--- frames a second, 4% shorter) is seen as the same cut.
-normalizedSeconds :: MediaFacts -> Double
-normalizedSeconds f = if mFps f > 0 then mDuration f * mFps f / referenceFps else mDuration f
-
 relativeClose :: Double -> Double -> Bool
 relativeClose a b = let hi = max a b in hi <= 0 || abs (a - b) / hi <= sameCutTolerance
 
--- | Copies in order of length; one joins the cluster before it when
--- it is within the tolerance of that cluster's first.
-clusterByCut :: [MediaFacts] -> [[MediaFacts]]
-clusterByCut = reverse . map reverse . foldl go [] . sortOn (\f -> (normalizedSeconds f, f))
+-- | Things in order of length; one joins the cluster before it when it
+-- is within the tolerance of that cluster's first.
+clusterByCut :: (a -> Double) -> [a] -> [[a]]
+clusterByCut len = reverse . map (reverse . snd) . foldl go [] . sortOn len
   where
-    go acc f = case acc of
-      active@(_ : _) : rest | relativeClose (normalizedSeconds (last active)) (normalizedSeconds f) -> (f : active) : rest
-      _ -> [ f ] : acc
-
-clusterRuntimeSec :: [MediaFacts] -> Double
-clusterRuntimeSec c = if null c then 0 else sum (map normalizedSeconds c) / fromIntegral (length c)
+    go acc x = case acc of
+      (first, members) : rest | relativeClose first (len x) -> (first, x : members) : rest
+      _ -> (len x, [ x ]) : acc
 
 resolutionRank :: Int -> Int -> Integer
 resolutionRank w h
@@ -127,9 +137,9 @@ qualityScore f =
     + fromIntegral (mAudioChannels f) * 10
     + audioCodecRank (mAudioCodec f)
 
--- | The first of the best: a later copy has to score higher to win.
-bestByScore :: [MediaFacts] -> Maybe MediaFacts
-bestByScore = foldl (\acc f -> case acc of Just b | qualityScore f <= qualityScore b -> Just b; _ -> Just f) Nothing
+-- | The first of the best: a later one has to score higher to win.
+bestBy :: (a -> Integer) -> [a] -> Maybe a
+bestBy score = foldl (\acc x -> case acc of Just b | score x <= score b -> Just b; _ -> Just x) Nothing
 
 versionLabel :: MediaFacts -> Text
 versionLabel f = T.unwords [ vfTag (mWidth f) (mHeight f), vcTag (mVideoCodec f), T.pack (show (mBitDepth f)) <> "bit", "~" <> mCrc f ]
@@ -137,50 +147,144 @@ versionLabel f = T.unwords [ vfTag (mWidth f) (mHeight f), vcTag (mVideoCodec f)
 toMinutes :: Double -> Integer
 toMinutes sec = max 0 (floor (sec / 60 + 0.5))
 
-cutTokens :: [(Text, Text)]
-cutTokens =
-  [ ("director", "Director's Cut")
-  , ("extended", "Extended Cut")
-  , ("unrated", "Unrated Cut")
-  , ("theatrical", "Theatrical Cut")
-  , ("ultimate", "Ultimate Cut")
-  , ("final cut", "Final Cut")
-  , ("remaster", "Remastered")
-  , ("imax", "IMAX Edition")
-  ]
-
-editionLabel :: [MediaFacts] -> Bool -> Double -> Double -> Text
-editionLabel cluster isStd rt stdRt = case [ l | (needle, l) <- cutTokens, any (T.isInfixOf needle . T.toLower . mRawName) cluster ] of
-  l : _ -> l
-  []
-    | isStd -> "Standard Cut (" <> mins <> "min)"
-    | rt > stdRt -> "Extended Cut (" <> mins <> "min)"
-    | otherwise -> "Alternate Cut (" <> mins <> "min)"
-  where
-    mins = T.pack (show (toMinutes rt))
-
 -- | The first index with the least (or, by `better`, the most) value.
 firstBest :: (a -> a -> Bool) -> [a] -> Maybe Int
 firstBest better xs = fst <$> foldl (\acc (i, x) -> case acc of Just (_, b) | not (better x b) -> acc; _ -> Just (i, x)) Nothing (zip [ 0 .. ] xs)
 
--- | The editions of one movie. The standard cut is the cluster whose
--- length is nearest the runtime TMDB gives, or, with no runtime known,
--- the cluster holding the best copy. The default version is the best
--- copy of the standard cut.
+-- | One whole copy of the movie: a folder, or the folders that are its
+-- parts in their order.
+data Copy = Copy
+  { cParts :: ![MediaFacts]
+  , cSeconds :: !Double
+  , cScore :: !Integer
+  }
+
+-- | An edition before its label is settled.
+data Draft = Draft
+  { dKey :: !Text
+  , dLabel :: !Text
+  , dNamed :: !Bool
+  -- ^ the label is a cut's name, not a length
+  , dSeconds :: !Double
+  , dStandard :: !Bool
+  , dCopies :: ![Copy]
+  }
+
+-- | The editions of one movie, from its library folders and the
+-- runtime, in minutes, where one is known.
+--
+-- Folders become whole copies first. A folder is one copy. Folders
+-- that are the parts of one copy (Runtimes.partSets) are one copy as
+-- long as their sum. A part left over is no copy: it goes to an
+-- edition of its own, "Incomplete (parts)", and is in no cut.
+--
+-- Whole copies within 1.5 percent of one another in length are one
+-- cluster, and the standard cluster is the one nearest the runtime,
+-- or, with no runtime, the one holding the best copy. Inside a cluster
+-- the copies whose names say a cut are an edition of that name, apart
+-- from the ones whose names say none; in the standard cluster a copy
+-- named theatrical stays with the ones that say none.
+--
+-- The default version is the best copy of the standard edition. A
+-- copy in one file wins over parts that score the same, and when parts
+-- win the default is their first part.
 analyze :: Maybe Int -> [MediaFacts] -> [Edition]
-analyze canonicalMin facts = zipWith build [ 0 .. ] clusters
+analyze canonicalMin facts = map finish drafts <> [ incomplete | not (null leftover) ]
   where
-    clusters = clusterByCut facts
-    runtimes = map clusterRuntimeSec clusters
-    byRuntime = canonicalMin >>= \m -> firstBest (<) [ abs (rt - fromIntegral (m * 60)) | rt <- runtimes ]
-    byScore = firstBest (>) [ maybe 0 qualityScore (bestByScore c) | c <- clusters ]
+    expected = (\m -> fromIntegral (m * 60)) <$> canonicalMin :: Maybe Double
+    pal f = mFps f > 24.9 && mFps f < 25.1
+    slowed x = x * 25 / referenceFps
+    seenOf f = Seen (mFolderChecksum f) (mRawName f) (mDuration f) (pal f) (mWidth f, mHeight f, mVideoCodec f) (mWhole f)
+    factsOf s = [ f | f <- facts, mFolderChecksum f == sKey s ]
+
+    -- the folders that are parts
+    found = partSets expected (map seenOf facts)
+    sets = filter ((>= 2) . length) (map (concatMap factsOf) (pFit found <> pNamed found))
+    inSets = map mFolderChecksum (concat sets)
+    spare = map sKey (pSpare found)
+    tooShort f = case expected of
+      Nothing -> True
+      Just e -> let l = compared e (seenOf f) in l < e && abs (l - e) > tolerance e
+    namedPart f = not (mWhole f) && mDuration f > 0 && cutNamed (mRawName f) == Nothing && isJust (partNumber (mRawName f)) && tooShort f
+    stray f = mFolderChecksum f `notElem` inSets && (mFolderChecksum f `elem` spare || namedPart f)
+    leftover = filter stray facts
+    singles = [ f | f <- facts, mFolderChecksum f `notElem` inSets, not (stray f) ]
+
+    -- the length a copy is clustered by
+    lengthOf f = case expected of
+      Just e -> compared e (seenOf f)
+      Nothing
+        | pal f && not (near (mDuration f)) && near (slowed (mDuration f)) -> slowed (mDuration f)
+        | otherwise -> mDuration f
+      where
+        near x = any (relativeClose x . mDuration) [ o | o <- singles, not (pal o) ]
+    lengthOfSet ps =
+      let asPlayed = sum (map mDuration ps)
+       in case expected of
+            Just e | all pal ps && abs (slowed asPlayed - e) < abs (asPlayed - e) -> slowed asPlayed
+            _ -> asPlayed
+    -- copies in one file come first, so that they win over parts that
+    -- score the same
+    copies = [ Copy [ f ] (lengthOf f) (qualityScore f) | f <- singles ] <> [ Copy ps (lengthOfSet ps) (minimum (map qualityScore ps)) | ps <- sets ]
+    inOneFile c = length (cParts c) == 1
+    bestCopy cs = bestBy cScore (filter inOneFile cs <> filter (not . inOneFile) cs)
+
+    clusters = clusterByCut cSeconds copies
+    meanOf c = if null c then 0 else sum (map cSeconds c) / fromIntegral (length c)
+    runtimes = map meanOf clusters
+    byRuntime = expected >>= \e -> firstBest (<) [ abs (rt - e) | rt <- runtimes ]
+    byScore = firstBest (>) [ maybe 0 cScore (bestCopy c) | c <- clusters ]
     std = maybe byScore Just byRuntime
-    stdRuntime = maybe 0 (runtimes !!) std
-    defaultCrc = std >>= bestByScore . (clusters !!) >>= Just . mCrc
-    build i cluster =
-      let rt = clusterRuntimeSec cluster
-          isStd = std == Just (i :: Int)
-       in Edition ("rt-" <> T.pack (show (toMinutes rt))) (editionLabel cluster isStd rt stdRuntime) (max 0 (floor rt)) isStd [ Assigned f (qualityScore f) (versionLabel f) (defaultCrc == Just (mCrc f)) | f <- cluster ]
+    stdRuntime = maybe 0 (\i -> sum (take 1 (drop i runtimes))) std
+
+    cutOf c = listToMaybe [ l | l <- cutLabels, l `elem` mapMaybe (cutNamed . mRawName) (cParts c) ]
+    minutesSaid rt = T.pack (show (toMinutes rt)) <> "min"
+    draftsOf i cluster =
+      let isStd = std == Just (i :: Int)
+          rt = meanOf cluster
+          theatrical = "Theatrical Cut"
+          -- in the standard cluster, theatrical is the cut that says nothing
+          named c = case cutOf c of
+            Just l | isStd && l == theatrical -> Nothing
+            other -> other
+          plain = [ c | c <- cluster, named c == Nothing ]
+          saysTheatrical = any ((== Just theatrical) . cutOf) plain
+          byLength
+            | isStd = "Standard Cut (" <> minutesSaid rt <> ")"
+            | rt > stdRuntime = "Extended Cut (" <> minutesSaid rt <> ")"
+            | otherwise = "Alternate Cut (" <> minutesSaid rt <> ")"
+          key = "rt-" <> T.pack (show (toMinutes rt))
+          groups =
+            [ (key, if saysTheatrical then theatrical else byLength, saysTheatrical, plain) | not (null plain) ]
+              <> [ (key <> "-" <> T.filter isAlpha (T.toLower l), l, True, cs) | l <- cutLabels, let cs = [ c | c <- cluster, named c == Just l ], not (null cs) ]
+       in zipWith (\j (k, label, isName, cs) -> Draft k label isName rt (isStd && j == (0 :: Int)) cs) [ 0 .. ] groups
+    drafts = concat (zipWith draftsOf [ 0 .. ] clusters)
+
+    -- a cut's name borne by two editions gets each one's minutes
+    repeated l = length [ () | d <- drafts, dNamed d, dLabel d == l ] > 1
+    labelOf d = if dNamed d && repeated (dLabel d) then dLabel d <> " (" <> minutesSaid (dSeconds d) <> ")" else dLabel d
+
+    defaultFolder = case bestCopy (concat [ dCopies d | d <- drafts, dStandard d ]) of
+      Just c -> mFolderChecksum <$> listToMaybe (cParts c)
+      Nothing -> mFolderChecksum <$> bestBy qualityScore leftover
+    isDefault f = defaultFolder == Just (mFolderChecksum f)
+
+    numbered ps = let ks = map (partNumber . mRawName) ps in all isJust ks && length (nub ks) == length ks
+    membersOf c = case cParts c of
+      [ f ] -> [ Assigned f (cScore c) (versionLabel f) (isDefault f) ]
+      ps ->
+        let n = T.pack (show (length ps))
+            said k = if numbered ps then "Part " <> T.pack (show (k :: Int)) <> " of " <> n else "One of " <> n <> " parts"
+         in zipWith (\k f -> Assigned f (cScore c) (said k <> " " <> versionLabel f) (isDefault f)) [ 1 .. ] ps
+    finish d = Edition (dKey d) (labelOf d) (max 0 (floor (dSeconds d))) (dStandard d) (concatMap membersOf (dCopies d))
+
+    incomplete =
+      Edition
+        "parts"
+        "Incomplete (parts)"
+        0
+        False
+        [ Assigned f (qualityScore f) (maybe "A part" (\k -> "Part " <> T.pack (show k)) (partNumber (mRawName f)) <> " " <> versionLabel f) (isDefault f) | f <- leftover ]
 
 -- ---------------------------------------------------------------------
 -- the stamp in movie.nfo

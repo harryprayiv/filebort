@@ -108,6 +108,10 @@ input.year { width: 6rem; }
 
 /* A list with a scroll of its own that draws only the rows in view. */
 .vlist { overflow-y: auto; min-height: 0; overscroll-behavior: contain; }
+/* A list takes the focus when it is scrolled and nothing else has it
+   (Desk.View.scrolled), so that the keys go on scrolling it. It shows
+   no ring for that: the rows show theirs. */
+.vlist:focus { outline: none; }
 .vspace { flex: none; }
 
 /* The music library as three columns to narrow by. */

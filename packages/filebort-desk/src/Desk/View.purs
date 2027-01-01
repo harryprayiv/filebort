@@ -19,7 +19,7 @@ import Data.Int (floor)
 import Data.Maybe (Maybe(..), fromMaybe, isJust, maybe)
 import Data.Number as Number
 import Data.Number.Format (fixed, toStringWith)
-import Data.String (Pattern(..), lastIndexOf)
+import Data.String (Pattern(..), contains, lastIndexOf)
 import Data.String as String
 import Data.Foldable (for_, lookup)
 import Data.Tuple (Tuple(..))
@@ -35,8 +35,12 @@ import Effect.Ref as Ref
 import Effect.Timer (setTimeout)
 import FRP.Event (Event, filterMap, mapAccum)
 import Web.DOM.Element as Element
+import Web.DOM.ParentNode (QuerySelector(..))
 import Web.Event.Event as WE
+import Web.HTML (window)
+import Web.HTML.HTMLDocument as HTMLDocument
 import Web.HTML.HTMLElement as HTMLElement
+import Web.HTML.Window (document)
 import Web.HTML.HTMLInputElement as Input
 import Web.UIEvent.KeyboardEvent as KE
 import Web.UIEvent.MouseEvent as ME
@@ -103,6 +107,35 @@ distinctBy :: forall k. Eq k => (State -> k) -> Event State -> Event State
 distinctBy key = filterMap identity <<< mapAccum go Nothing
   where
   go prev s = Tuple (Just (key s)) (if prev == Just (key s) then Nothing else Just s)
+
+-- | Where the focus is: on nothing (or on the page itself, which is
+-- | where a browser leaves it when what had it is taken out of the
+-- | page), on a list, or on something a person put it on.
+data Focus = OnNothing | OnAList | Elsewhere
+
+derive instance Eq Focus
+
+focusNow :: Effect Focus
+focusNow = do
+  active <- window >>= document >>= HTMLDocument.activeElement
+  case active of
+    Nothing -> pure OnNothing
+    Just el -> do
+      let e = HTMLElement.toElement el
+      cls <- Element.className e
+      pure (if Element.tagName e == "BODY" then OnNothing else if contains (Pattern "vlist") cls then OnAList else Elsewhere)
+
+-- | Whether a row is wholly in view in its list, so that giving it the
+-- | focus scrolls nothing.
+whollySeen :: Element.Element -> Effect Boolean
+whollySeen el = do
+  list <- Element.closest (QuerySelector ".vlist") el
+  case list of
+    Nothing -> pure false
+    Just box -> do
+      r <- Element.getBoundingClientRect el
+      b <- Element.getBoundingClientRect box
+      pure (r.top >= b.top - 1.0 && r.bottom <= b.bottom + 1.0)
 
 -- | `focused` is the key of the row that last had the focus, kept
 -- | outside the state because only drawing reads it (keepFocus).
@@ -198,10 +231,10 @@ app push focused states = Deku.do
 
     -- The picture in a file's folder. Where there is none the desk
     -- answers 404 and the picture takes itself out of the page.
-    picture :: String -> Nut
-    picture file =
+    picture :: Int -> String -> Nut
+    picture art file =
       h "img"
-        [ at "src" ("video/v1/poster/" <> file)
+        [ at "src" ("video/v1/poster/" <> file <> (if art > 0 then "?v=" <> show art else ""))
         , at "loading" "lazy"
         , at "alt" ""
         , on "error" \e -> for_ (WE.target e >>= Element.fromEventTarget) (Element.setAttribute "class" "off")
@@ -235,13 +268,28 @@ app push focused states = Deku.do
       where
       chip kind label = button (if s.only == kind && not (isJust s.sounds && kind == Nothing) then "chip on" else "chip") (Only kind) label
 
-    -- A list that has been scrolled says where to.
+    -- A list that has been scrolled says where to. When its window
+    -- moves, its rows are made again, and a row that had the focus is
+    -- gone: the focus is then on nothing, and the keys that scroll
+    -- would scroll nothing. So a list scrolled while the focus is on
+    -- nothing takes the focus itself. That moves nothing: the list is
+    -- in view already.
     scrolled :: Pane -> WE.Event -> Effect Unit
     scrolled pane e = for_ (WE.currentTarget e >>= Element.fromEventTarget) \el -> do
       to <- Element.scrollTop el
       seen <- Element.clientHeight el
       full <- Element.scrollHeight el
       push (Scrolled pane to seen full)
+      onWhat <- focusNow
+      when (onWhat == OnNothing) (for_ (HTMLElement.fromElement el) HTMLElement.focus)
+
+    -- A list drawn anew at the place it was left (the way back from a
+    -- show). It is scrolled there a moment after it is made, when it
+    -- is in the page and has its height.
+    startingAt :: Number -> Array Att
+    startingAt to =
+      if to <= 0.0 then []
+      else [ pure (attr D.Self \(el :: Element.Element) -> void (setTimeout 0 (Element.setScrollTop to el))) ]
 
     -- The rows of a list that are in the page, between two spacers as
     -- tall as the rows that are not. The stylesheet says how tall a row
@@ -258,18 +306,33 @@ app push focused states = Deku.do
     spacer rows = h "div" [ at "class" "vspace", at "style" ("height: calc(var(--pitch) * " <> show (max 0 rows) <> ")") ] []
 
     -- A row that had the focus when its list's window moved has it
-    -- again when it is drawn again. The row is handed over when it is
-    -- made, which is before it is in the page, and an element that is
-    -- not in the page cannot take the focus: so it is given the focus
-    -- a moment later. Tried without the wait: the focus fell to the
-    -- page, and the next key went to the top of it.
+    -- again when it is drawn again, but only when that moves nothing
+    -- and takes the focus from nothing: the row is wholly in view, and
+    -- the focus is on nothing or on a list.
+    --
+    -- A browser scrolls to what it gives the focus to. Until
+    -- 2027-01-01 the row was given the focus wherever it was, so a
+    -- title that had been opened and closed pulled its list back to
+    -- itself every time the window moved: measured, thirteen times in
+    -- forty turns of the wheel (filebort-desk.allium,
+    -- ListMovesOnlyByTheHand). And a box being typed in lost the focus
+    -- to the row.
+    --
+    -- The row is handed over when it is made, which is before it is in
+    -- the page, and an element that is not in the page cannot take the
+    -- focus: so it is looked at a moment later. Tried without the
+    -- wait: the focus fell to the page, and the next key went to the
+    -- top of it.
     keepFocus :: String -> Array Att
     keepFocus key =
       [ on "focus" \_ -> Ref.write key focused
       , pure
           ( attr D.Self \(el :: Element.Element) -> do
               had <- Ref.read focused
-              when (had == key) (void (setTimeout 0 (for_ (HTMLElement.fromElement el) HTMLElement.focus)))
+              when (had == key) $ void $ setTimeout 0 do
+                onWhat <- focusNow
+                seen <- whollySeen el
+                when (onWhat /= Elsewhere && seen) (for_ (HTMLElement.fromElement el) HTMLElement.focus)
           )
       ]
 
@@ -278,7 +341,7 @@ app push focused states = Deku.do
       h "div" [ at "class" "col" ]
         [ h "h2" [] [ text_ title ]
         , resetEv <#~> \s0 ->
-            h "div" [ at "class" "vlist vcol", on "scroll" (scrolled pane) ]
+            h "div" [ at "class" "vlist vcol", at "tabindex" "-1", on "scroll" (scrolled pane) ]
               [ (pure s0 <|> movedEv) <#~> \s ->
                   let
                     held = values s
@@ -324,7 +387,7 @@ app push focused states = Deku.do
     movieCard :: State -> Movie -> Nut
     movieCard s m =
       h "div" ([ chosenClass s "card" m.id, at "title" m.path ] <> keepFocus m.id <> opening m.id)
-        [ h "div" [ at "class" "poster" ] [ picture m.id, picker m.id ]
+        [ h "div" [ at "class" "poster" ] [ picture s.art m.id, picker m.id ]
         , h "div" [ at "class" "what" ]
             [ h "b" [] [ text_ m.title ]
             , h "small" []
@@ -338,10 +401,10 @@ app push focused states = Deku.do
             ]
         ]
 
-    showCard :: Series -> Nut
-    showCard show_ =
+    showCard :: State -> Series -> Nut
+    showCard s show_ =
       h "button" ([ at "class" "card", at "type" "button", on "click" \_ -> push (OpenShow show_) ] <> keepFocus ("show " <> show_.id))
-        [ h "div" [ at "class" "poster" ] [ picture show_.file ]
+        [ h "div" [ at "class" "poster" ] [ picture s.art show_.file ]
         , h "div" [ at "class" "what" ]
             [ h "b" [] [ text_ show_.name ]
             , h "small" [] [ text_ ((if show_.year == "" then "" else show_.year <> " \x00b7 ") <> show show_.episodes <> " episodes, " <> show show_.seasons <> (if show_.seasons == 1 then " season" else " seasons")) ]
@@ -353,7 +416,7 @@ app push focused states = Deku.do
     -- stylesheet lays cards out in, so every group is as tall as the next.
     cardsOf :: forall a. (State -> Array a) -> (State -> a -> Nut) -> State -> Nut
     cardsOf held card s =
-      h "div" [ at "class" "vlist vcards", on "scroll" (scrolled RowsPane) ]
+      h "div" ([ at "class" "vlist vcards", at "tabindex" "-1", on "scroll" (scrolled RowsPane) ] <> startingAt s.resume)
         [ (pure s <|> rowsWinEv) <#~> \x ->
             windowOf ((length (held x) + 11) / 12) x.wins.rows \g ->
               h "div" [ at "class" "cards" ] (map (card x) (slice (g * 12) (g * 12 + 12) (held x)))
@@ -368,7 +431,7 @@ app push focused states = Deku.do
               , h "span" [ at "class" "al" ] [ sortHead s "album" "Album" ], h "span" [ at "class" "yr" ] [ sortHead s "year" "Year" ], h "span" [ at "class" "ge" ] [ sortHead s "genre" "Genre" ]
               , h "span" [ at "class" "no" ] [ text_ "#" ], h "span" [ at "class" "kd" ] [ text_ "Kind" ], h "span" [ at "class" "ln" ] [ text_ "Length" ]
               ]
-          , h "div" [ at "class" "vlist vrows", on "scroll" (scrolled RowsPane) ]
+          , h "div" [ at "class" "vlist vrows", at "tabindex" "-1", on "scroll" (scrolled RowsPane) ]
               [ (pure s <|> rowsWinEv) <#~> \x ->
                   windowOf (length x.tracks) x.wins.rows \i -> maybe blank (trackRow x) (index x.tracks i)
               ]
@@ -386,7 +449,7 @@ app push focused states = Deku.do
       TvTab -> case s.open of
         Nothing ->
           h "div" [ at "class" "list" ]
-            [ cardsOf _.shows (const showCard) s
+            [ cardsOf _.shows showCard s
             , tally (length s.shows) (length s.shows)
             ]
         Just show_ ->

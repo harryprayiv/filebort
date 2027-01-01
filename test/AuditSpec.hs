@@ -198,8 +198,27 @@ spec = describe "the audits" $ do
       -- and the same length at film's own rate does not
       verdicts (Just 7200) [ Seen "A" "M" 6700 False sd False ] `shouldBe` [ Short False ]
       map (round . compared 7200) [ Seen "A" "M" 6912 True sd False, Seen "B" "M" 7200 True sd False, Seen "C" "M" 6912 False sd False ] `shouldBe` [ 7207, 7200, 6912 :: Int ]
-    it "does not lengthen a copy at 29.97 or 50 frames a second, as the versions stage does" $
+    it "does not lengthen a copy at 29.97 or 50 frames a second" $
       verdicts (Just 7200) [ Seen "A" "M" 7200 False hd False, Seen "B" "M" 7200 False sd False ] `shouldBe` [ Fits, Fits ]
+    it "takes the movie's own title out of a name before a cut or a part is looked for in it" $ do
+      map (cutNamed . withoutTitle [ "The Final Cut" ]) [ "The.Final.Cut.2004.1080p.BluRay", "The.Final.Cut.2004.Directors.Cut" ] `shouldBe` [ Nothing, Just "Director's Cut" ]
+      cutNamed (withoutTitle [ "Blade Runner" ] "Blade.Runner.The.Final.Cut.1982.2160p") `shouldBe` Just "Final Cut"
+      map (partNumber . withoutTitle [ "Harry Potter and the Deathly Hallows: Part 1", "" ]) [ "Harry.Potter.and.the.Deathly.Hallows.Part.1.2010.1080p.mkv", "Harry.Potter.and.the.Deathly.Hallows.Part.1.2010.cd2.avi" ] `shouldBe` [ Nothing, Just 2 ]
+      withoutTitle [ "M", "M - Eine Stadt sucht einen M\246rder" ] "M.1931.Remastered.720p" `shouldBe` "1931 remastered 720p"
+      withoutTitle [] "Some.Film_(1999)-cd1.avi" `shouldBe` "some film 1999 cd1 avi"
+    it "gives the sets of parts, each in the order its names say" $ do
+      let keys = map (map sKey)
+          found = partSets (Just 7200) [ copy "B" "cd2" 3650 sd, copy "A" "cd1" 3500 sd, copy "C" "" 7190 hd ]
+      (keys (pFit found), keys (pNamed found), map sKey (pSpare found)) `shouldBe` ([ [ "A", "B" ] ], [], [])
+      -- the two discs of a longer cut: known by their names, and they do not fit
+      let longer = partSets (Just 7200) [ copy "A" "disc 1" 4500 sd, copy "B" "disc 2" 4500 sd ]
+      (keys (pFit longer), keys (pNamed longer)) `shouldBe` ([], [ [ "A", "B" ] ])
+      -- three halves: two are one copy and the third is left over
+      let three = partSets (Just 7200) [ copy "A" "" 3600 sd, copy "B" "" 3590 sd, copy "C" "" 3610 sd ]
+      (keys (pFit three), map sKey (pSpare three)) `shouldBe` ([ [ "A", "B" ] ], [ "C" ])
+      -- no runtime: the names alone, and two copies that name the same part are no set
+      keys (pNamed (partSets Nothing [ copy "A" "cd1" 3600 sd, copy "B" "cd2" 3590 sd ])) `shouldBe` [ [ "A", "B" ] ]
+      keys (pNamed (partSets Nothing [ copy "A" "cd1" 3600 sd, copy "B" "cd1" 3590 sd ])) `shouldBe` []
     it "says unknown with no runtime, and for a file with no length" $ do
       verdicts Nothing [ copy "A" "M" 7200 hd ] `shouldBe` [ Unknown "TMDB has no runtime for it" ]
       verdicts (Just 7200) [ copy "A" "M" 0 hd ] `shouldBe` [ Unknown "the file has no probe" ]

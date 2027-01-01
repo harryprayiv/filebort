@@ -282,6 +282,7 @@ module Nixtune.Catalog.Api
   , parseHead
   , respond
   , keepable
+  , absentFor
   , maxBody
   , maxPaths
   , maxPage
@@ -418,6 +419,11 @@ respond = replying "no-store"
 -- be the same when it is asked for again.
 keepable :: Int -> ByteString -> ByteString -> ByteString
 keepable seconds = replying ("private, max-age=" <> B.pack (show seconds)) 200
+
+-- | A 404 a browser may keep for so many seconds: a picture that is
+-- not there, asked for by every card that is drawn again.
+absentFor :: Int -> ByteString -> ByteString
+absentFor seconds = replying ("private, max-age=" <> B.pack (show seconds)) 404 "text/plain; charset=utf-8"
 
 replying :: ByteString -> Int -> ByteString -> ByteString -> ByteString
 replying caching code kind body =

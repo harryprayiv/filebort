@@ -307,14 +307,31 @@ sudo -u filebort psql -d filebort -c "select verdict, count(*) from runtime_audi
 
 TMDB gives one runtime for a movie. It has no list of a movie's cuts with their lengths, so the only cuts filebort knows are the ones your own copies and their names show.
 
-**Versions.** `movie-versions` groups the copies of one movie into editions (cuts of different length) and versions (the same cut in different quality), and `movie-nfo` writes that into each `movie.nfo` so Kodi shows them together. Four faults in it were found on 2027-01-01 and are not fixed yet, because the fix changes what is written into your NFOs:
+**Versions.** `movie-versions` sorts the copies of one movie into editions (cuts) and versions (the same cut in different quality), and `movie-nfo` writes that into each `movie.nfo` so Kodi shows them together. It only looks at movies with more than one library folder.
 
-1. The parts of a movie in two files are taken for two different cuts.
-2. A folder holding two videos is known by its first one only.
-3. A copy at 29.97 frames a second or more is counted a quarter longer than it is, and labelled "Extended Cut (150min)" beside a 120 minute copy of the same cut.
-4. A cut's name ("Director's Cut") is only found for files indexed where they lay, not for files filebort renamed.
+How it decides, since 2027-01-01:
 
-`movie-runtimes` ends by saying how many folders hold several videos and how many fast-frame-rate copies sit in a movie with several copies. Those numbers say how much of the library the faults touch.
+- **Whole copies first.** A folder is one copy. A folder holding `cd1` and `cd2` is one copy as long as both together. Folders that are the halves of one movie are one copy together: they are found by their lengths (each too short, same resolution and codec, together fitting the runtime), or by their names when no runtime is known.
+- **Length is the length it plays for.** A copy at 25 frames a second is taken slowed to film speed only when that is nearer the runtime. No other frame rate changes anything.
+- **Cuts.** Copies within 1.5 percent of one another in length are the same cut. The one nearest the runtime is the standard. A copy whose downloaded name says a cut (Director's, Extended, Unrated, Theatrical, Ultimate, Final Cut, Remastered, IMAX) is an edition of that name; the movie's own title is taken out of the name first. A cut with no name is labelled by its length: `Standard Cut (120min)`, `Extended Cut (196min)`, `Alternate Cut (133min)`.
+- **Parts.** The parts of one copy are versions of their copy's cut, labelled `Part 1 of 2` or, when their names do not number them, `One of 2 parts`. A part whose other half is not in the library goes under `Incomplete (parts)`.
+- **The default** is the best copy of the standard cut. A copy in one file wins over parts of the same quality.
+
+The runtime is TMDB's, and the NFO's when TMDB has none.
+
+**blade**
+
+```
+sudo filebort movie-versions
+sudo filebort movie-nfo --dry-run
+sudo filebort version-changes
+```
+
+The first works the versions out again and writes only the database. It lists every folder whose stamp is no longer what it was, as `"old" -> "new"`, the first 30 (`--show=N` for more), and keeps every one of them. The second lists the `movie.nfo` files that would be written and writes none. The third lists the latest changes kept (40, or `--show=N`), so a change made by a scheduled run can still be read afterwards.
+
+The scheduled run does `versions` and `nfo` by itself. A `movie.nfo` is written only when its stamp changes.
+
+A file renamed before 2027-01-01 has no downloaded name on record, so its cut can only be told by its length. That is why a long copy of Apocalypse Now shows as `Extended Cut (196min)` and not as Redux.
 
 ## 9. Music
 
@@ -371,7 +388,7 @@ journalctl -u filebort-music.service -n 100 --no-pager
 `http://blade.lan:8610/` from the house. Nobody signs in, so it answers only the address ranges `services.filebort.desk.allowFrom` lists.
 
 - **Music**: genre, artist and album columns over the track list. Choose tracks and edit their tags in a batch. An edit writes the file, checks the sound is unchanged, renames the file if its tags now name another place, and updates the catalog. Each batch can be undone.
-- **Movies** and **TV**: the libraries as cards. Open a title for its facts, stills and marks.
+- **Movies** and **TV**: the libraries as cards. Open a title for its facts, stills and marks. A list stays where you scrolled it: opening and closing a title does not move it, and closing a show brings the list of shows back to where it was.
 - **Review**: the queues and what is held. Identify a file by TMDB search, TMDB number or IMDb id; say the show for several files at once; switch a file between movie and TV.
 - Any item can be favorited, labelled, or marked wrong with a note.
 - **A file's view** lists its subtitles: the streams inside it and its own files, each with its language and whether a player finds it. A file can be named for a language, put aside (renamed with `.wrong`), and subdl can be asked for a language on the spot.

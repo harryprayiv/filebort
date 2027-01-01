@@ -92,7 +92,9 @@ usage =
     , "    movie-runtimes [--show=N] every library movie's length against TMDB's runtime: fits, a named cut, a part of a"
     , "                              movie in several files, short, long. Writes the table runtime_audit and nothing else"
     , "    movie-index [--force] [ROOTS_FILE]   library folders to files and library_movies"
-    , "    movie-versions            the copies of one movie sorted into editions (database only)"
+    , "    movie-versions [--show=N] the copies of one movie sorted into editions (database only): parts of one movie are"
+    , "                              one copy, lengths are as they play, and every stamp that changes is said and kept"
+    , "    version-changes [--show=N] the latest stamps movie-versions changed: what each was and what it is"
     , "    movie-nfo [--dry-run]     stamp the version lines into each movie.nfo"
     , "    movie-artwork [--dry-run]  tv-artwork [--dry-run]   fetch artwork into library folders"
     , "    artwork-scan              artwork_log made to say what artwork is on disk"
@@ -394,7 +396,8 @@ verb name rest = case name of
   "subs-fetch" -> staged (\c s -> net >>= \n -> SubAudit.fetch dry ("--replace-wrong" `elem` rest) c n s (flagged "--limit=" 50))
   "movie-runtimes" -> staged (\c s -> auditRuntimes c s (flagged "--show=" 30))
   "movie-index" -> staged (\c s -> roots c folder >>= indexLibrary ("--force" `elem` rest) c s)
-  "movie-versions" -> staged buildVersions
+  "movie-versions" -> staged (buildVersions (flagged "--show=" 30))
+  "version-changes" -> staged (versionChanges (flagged "--show=" 40))
   "movie-nfo" -> staged (stampNfos dry)
   "movie-artwork" -> staged (\c s -> net >>= \n -> movieArtwork dry c n s)
   "tv-artwork" -> staged (\c s -> net >>= \n -> tvArtwork dry c n s)

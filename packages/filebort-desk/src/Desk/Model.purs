@@ -280,6 +280,17 @@ type State =
   -- it was scrolled when the answer comes.
   , quiet :: Boolean
   , wins :: { genre :: Win, artist :: Win, album :: Win, rows :: Win }
+  -- Where the list of rows is scrolled to, as it last said.
+  , rowsAt :: Number
+  -- Where the list of shows was, and which of its rows were drawn,
+  -- when a show was opened: it is there again when the show is closed.
+  , left :: Maybe { at :: Number, win :: Win }
+  -- Where a list that is drawn anew starts. Nothing but the way back
+  -- from a show sets it: every other new list starts at its top.
+  , resume :: Number
+  -- A number the pictures' addresses carry. It goes up when a picture
+  -- is set from the page, so that one is asked for again.
+  , art :: Int
   -- Everything the page has said, newest first, and whether the panel
   -- that shows it is open.
   , log :: Array String
@@ -336,6 +347,10 @@ initial =
   , typing: 0
   , quiet: false
   , wins: { genre: atStart, artist: atStart, album: atStart, rows: atStart }
+  , rowsAt: 0.0
+  , left: Nothing
+  , resume: 0.0
+  , art: 0
   , log: []
   , console: false
   , genre: Any
@@ -455,6 +470,7 @@ data Action
   | ArtOffers String
   | GotOffers String String (Either String Rows)
   | ArtSet String String
+  | ArtDone (Either String Rows)
   | Again
   | Told String (Either String Rows)
   | GotWaiting (Either String Rows)
@@ -584,7 +600,7 @@ windowed s = s { rev { win = s.rev.win + 1 } }
 rows :: State -> State
 -- A list of cards starts with eight groups of twelve, a list of rows
 -- with eighty rows.
-rows s = s { wins { rows = if s.tab == MusicTab then atStart else { first: 0, count: 8 } }, rev { rows = s.rev.rows + 1, pick = s.rev.pick + 1 } }
+rows s = s { wins { rows = if s.tab == MusicTab then atStart else { first: 0, count: 8 } }, rowsAt = 0.0, resume = 0.0, rev { rows = s.rev.rows + 1, pick = s.rev.pick + 1 } }
 
 remarked :: State -> State
 remarked s = s { rev { pick = s.rev.pick + 1 } }
@@ -749,7 +765,7 @@ step action s = case action of
         Away _, Away _ -> Tuple (nav s1 { said = "Neither library's desk is answering." }) []
         m, _ -> load (nav s1 { tab = if here m then MusicTab else MoviesTab, said = "" })
 
-  Go tab -> load (nav s { tab = tab, only = Nothing, sounds = Nothing, sort = "", desc = false, open = Nothing, marksOn = [] })
+  Go tab -> load (nav s { tab = tab, only = Nothing, sounds = Nothing, sort = "", desc = false, open = Nothing, left = Nothing, marksOn = [] })
 
   -- The list is asked for again when the typing has stopped for a
   -- moment (Paused), so that Find answers as it is typed in.
@@ -848,9 +864,18 @@ step action s = case action of
     | seq /= s.seq -> Tuple s []
     | otherwise -> case got of
         Left why -> failed "The movie and TV desk" why s
-        Right lines -> Tuple (rows s { loading = false, said = "", shows = lines <#> \r -> { id: cell 0 r, name: cell 1 r, year: cell 2 r, episodes: whole 3 r, seasons: whole 4 r, files: whole 5 r, file: cell 6 r } }) []
+        Right lines ->
+          let
+            listed = rows s { loading = false, said = "", shows = lines <#> \r -> { id: cell 0 r, name: cell 1 r, year: cell 2 r, episodes: whole 3 r, seasons: whole 4 r, files: whole 5 r, file: cell 6 r } }
+          in
+            -- Back from a show, the list is where it was left, with the
+            -- rows there drawn.
+            case s.left of
+              Just was -> Tuple listed { left = Nothing, wins { rows = was.win }, rowsAt = was.at, resume = was.at } []
+              Nothing -> Tuple listed []
 
-  OpenShow show -> load (nav s { open = Just show })
+  -- Where the list of shows is, is kept for the way back.
+  OpenShow show -> load (nav s { open = Just show, left = if s.open == Nothing then Just { at: s.rowsAt, win: s.wins.rows } else s.left })
 
   CloseShow -> load (nav s { open = Nothing, episodes = [] })
 
@@ -1238,8 +1263,13 @@ step action s = case action of
   ArtSet kind path -> case s.detail of
     Just d ->
       Tuple (detailed s { detail = Just d { offerKind = "", offers = [] }, said = "Fetching that picture." })
-        [ Post VideoDesk "/v1/art-set" [ line [ "file", d.id ], line [ "kind", kind ], line [ "path", path ] ] (Told "The picture is changed.") ]
+        [ Post VideoDesk "/v1/art-set" [ line [ "file", d.id ], line [ "kind", kind ], line [ "path", path ] ] ArtDone ]
     Nothing -> Tuple s []
+
+  -- A picture that was set is asked for again wherever it is shown.
+  ArtDone got -> step (Told "The picture is changed." got) (case got of
+    Right _ -> s { art = s.art + 1 }
+    Left _ -> s)
 
   -- The file sent through the renamer again as what it already is.
   Again -> case s.detail of
@@ -1279,13 +1309,14 @@ step action s = case action of
       now =
         if pane == RowsPane && s.tab /= MusicTab then windowFor 3 2 total at seen full
         else windowFor 30 20 total at seen full
+      s0 = if pane == RowsPane then s { rowsAt = at } else s
       s1 =
-        if now == was then s
+        if now == was then s0
         else case pane of
-          GenrePane -> s { wins { genre = now } }
-          ArtistPane -> s { wins { artist = now } }
-          AlbumPane -> s { wins { album = now } }
-          RowsPane -> s { wins { rows = now } }
+          GenrePane -> s0 { wins { genre = now } }
+          ArtistPane -> s0 { wins { artist = now } }
+          AlbumPane -> s0 { wins { album = now } }
+          RowsPane -> s0 { wins { rows = now } }
       shown = if s.tab == MusicTab then length s.tracks else length s.movies
       whole' = if s.tab == MusicTab then s.trackTotal else s.movieTotal
     in
