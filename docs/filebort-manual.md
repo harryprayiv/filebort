@@ -93,6 +93,8 @@ To see what a rename would do with a folder of files that is not a queue, with n
 
 ### A movie
 
+A file that runs for less than a fifth of the movie its name says is not matched by its name. The run says `TOO SHORT to be tmdb:78 Blade Runner: 5 min against 117`, and the file is under Review with the movie offered, to be said by hand or thrown away. This is what keeps a sample out of the library.
+
 `sudo filebort pending` lists it with a file id and candidates. If you know the TMDB id:
 
 **blade**
@@ -390,16 +392,32 @@ journalctl -u filebort-music.service -n 100 --no-pager
 `http://blade.lan:8610/` from the house. Nobody signs in, so it answers only the address ranges `services.filebort.desk.allowFrom` lists.
 
 - **Music**: genre, artist and album columns over the track list. Choose tracks and edit their tags in a batch. An edit writes the file, checks the sound is unchanged, renames the file if its tags now name another place, and updates the catalog. Each batch can be undone.
+- **The columns.** A click on a value makes it the column's only choice. Ctrl or cmd with a click, or a click on the box at the value's left, adds it or takes it out. Shift with a click takes every value from the last one clicked. The All row, and the x in the column's head, let go of all of it. A choice in one column leaves the other columns' choices alone.
+- **A column's own box** narrows what that column shows to the values holding what you type, and nothing else. "Choose these N" adds every value shown. So every genre with `hop` in its name is: type `hop` in the genre column's box, press "Choose these".
+- **A whole list.** "All N" in the panel, or ctrl with A in the track list, chooses everything the list holds, not only the rows in the page. Type in a tag box and press Write: the page says what will be set in how many files under which choices, and writes nothing until you say yes. The music desk then works through them one file at a time, says how far it is, and can be stopped. At most 20,000 files at once, and never the whole library with nothing chosen. An empty box sets nothing.
 - **Movies** and **TV**: the libraries as cards. Open a title for its facts, stills and marks. A list stays where you scrolled it: opening and closing a title does not move it, and closing a show brings the list of shows back to where it was.
 - **Review**: the queues and what is held. Identify a file by TMDB search, TMDB number or IMDb id; say the show for several files at once; switch a file between movie and TV.
 - Any item can be favorited, labelled, or marked wrong with a note.
 - **A file's view** lists its subtitles: the streams inside it and its own files, each with its language and whether a player finds it. A file can be named for a language, put aside (renamed with `.wrong`), and subdl can be asked for a language on the spot.
 - The same view shows the title's poster, fanart and logo. "Change the poster" lists TMDB's pictures of that kind, and choosing one fetches it. The picture that was there is moved into `.filebort-art` in the same folder.
 - **Send it through the renamer again** is there for any file that is not waiting in a queue.
+- **Throw away** is for junk: a sample, a file that is not what it says. It is on a file's own view, on a wrong mark, on a held file and on a file waiting under Review, and for the cards chosen in Movies and TV. The page says what would go first. The file, with what carries its name, or its whole folder when it is a movie alone in one, goes to `.trash` inside the quarantine folder, and the file is taken out of the database: nothing waits on it any more. Nothing is deleted until `sudo filebort trash --empty`.
 - **Take out** moves a file to the quarantine folder and never deletes it. A quarantined file can be put back, or identified and sent through the renamer again.
 - The console, a panel that opens from its own control, lists what the desk was told and what it answered.
 
 ## 11. Undo and safety
+
+**The trash.** What the desk threw away lies in `/srv/video/.filebort-quarantine/.trash`, each thing in a folder of its own under the day it went.
+
+**blade**
+
+```
+sudo filebort trash
+sudo filebort trash --empty --older-than=7
+sudo filebort trash --empty
+```
+
+The first lists what is there and its size and deletes nothing. The second deletes what was thrown away more than seven days ago. The third deletes all of it. This is the only command in filebort that deletes a video, and it deletes only what is inside a folder named `.trash`.
 
 - Every `--apply` run dumps the video database first, unless a dump is younger than two hours. `sudo filebort backup --list` shows them; they are in `/srv/video/HT_Profile/~Backup-blade`.
 - rename and move never overwrite. A target that exists with the same checksum is a duplicate and is said; one with other bytes is a conflict and is said.

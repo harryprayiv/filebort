@@ -3,9 +3,10 @@ module DeskSpec (spec) where
 import Data.ByteString.Char8 qualified as B
 import Data.Either (isLeft)
 import Filebort.Stages (requeued)
-import Filebort.VideoDesk (heldPath, posterNames, nameShown, searchRows, sidecars, sortOf, stillArgs)
+import Filebort.Upkeep (inTrash)
+import Filebort.VideoDesk (heldPath, posterNames, nameShown, searchRows, sidecars, sortOf, stillArgs, trashOf)
 import Nixtune.Catalog.Api (bodyLines)
-import Nixtune.Catalog.Desk (EditAsk (..), latest, quarantineOf, readEditAsk)
+import Nixtune.Catalog.Desk (EditAsk (..), latest, maxEditAll, quarantineOf, readEditAsk, readEditSets)
 import Nixtune.Catalog.Marks (Ask (..), Kind (..), maxSubjects, readAsk, reasons)
 import Nixtune.Catalog.Marks qualified as Marks
 import Nixtune.Catalog.TagEdit
@@ -35,6 +36,30 @@ spec = do
       nameShown 1 2 3 [ Just "7", Just "Some.Movie.1080p.mkv", Nothing, Nothing ] `shouldBe` [ Just "7", Just "Some.Movie.1080p.mkv", Just "Some Movie", Nothing ]
     it "is the NFO's when it gave both" $
       nameShown 1 2 3 [ Just "7", name, Just "Heat", Just "1995" ] `shouldBe` [ Just "7", name, Just "Heat", Just "1995" ]
+  describe "an edit of a whole list" $ do
+    it "reads its fields as any edit's, with no file named" $ do
+      readEditSets (bodyLines (body [ [ "set", "genre", "Rap" ], [ "all", "1" ], [ "genre", "rap" ] ])) `shouldBe` Right [ (Genre, "Rap") ]
+      readEditSets (bodyLines (body [ [ "all", "1" ], [ "genre", "rap" ] ])) `shouldSatisfy` isLeft
+      readEditSets (bodyLines (body [ [ "set", "track", "x" ] ])) `shouldSatisfy` isLeft
+    it "is of twenty thousand files at most" $ maxEditAll `shouldBe` 20000
+  describe "the trash" $ do
+    it "is a folder inside the quarantine folder" $ trashOf "/srv/video/.filebort-quarantine" `shouldBe` "/srv/video/.filebort-quarantine/.trash"
+    it "deletes only what is inside a trash" $ do
+      let root = "/srv/video/.filebort-quarantine/.trash"
+      map (inTrash root)
+        [ root <> "/2027-01-01/Blade Runner (1982)"
+        , root <> "/2027-01-01/sample.mkv"
+        , root
+        , root <> "/"
+        , "/srv/video/_Movies/Blade Runner (1982)"
+        , root <> "/../../_Movies"
+        , root <> "/2027-01-01/../../../_Movies"
+        , root <> "x/2027"
+        ]
+        `shouldBe` [ True, True, False, False, False, False, False, False ]
+      -- a row that names another folder as its trash is refused whatever its path
+      inTrash "/srv/video/_Movies" "/srv/video/_Movies/Heat (1995)" `shouldBe` False
+      inTrash "" "/anything" `shouldBe` False
   describe "a request about marks" $ do
     it "reads a kind, a reason, a note, who, and every subject with what it is called" $ do
       having (asked [ [ "kind", "wrong" ], [ "value", "bad_copy" ], [ "note", " cuts out " ], [ "by", "living room tv" ], [ "subject", "abc", "Loose/odd.ogg" ], [ "subject", "def" ] ]) $ \a -> do

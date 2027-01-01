@@ -27,6 +27,10 @@ module Filebort.Tmdb
   , candidatesFrom
   , Kept (..)
   , keptSearch
+  , Keep (..)
+  , runKeep
+  , deskKeep
+  , askAgain
   , envelope
   , movieFrom
   , seriesFrom
@@ -146,6 +150,35 @@ keptSearch body = case Json.parse body of
     | Just (Array _) <- Json.at [ "results" ] doc -> KeptAnswer
     | Just why <- Json.at [ "error" ] doc >>= Json.text -> KeptFailure (txt why)
     | otherwise -> KeptNothing
+
+-- | For how many seconds a kept search is believed: one with nothing in
+-- it or a recorded failure, and one with something in it.
+data Keep = Keep
+  { kEmpty :: !Integer
+  , kFound :: !Integer
+  }
+  deriving stock (Eq, Show)
+
+-- | For the stages, which run by themselves every few hours: a title
+-- TMDB had nothing for is asked for again after a day, so a movie
+-- added to TMDB since is found; a title it had something for, after
+-- thirty days.
+runKeep :: Keep
+runKeep = Keep 86400 (30 * 86400)
+
+-- | For the desk, where a person is looking: nothing, or a failure, is
+-- always asked for again, and an answer after a day.
+deskKeep :: Keep
+deskKeep = Keep 0 86400
+
+-- | Whether a row kept that many seconds ago is asked for again
+-- (.inference/filebort.allium, SearchIsAskedAgain). uniDork never
+-- asked again.
+askAgain :: Keep -> Integer -> ByteString -> Bool
+askAgain keep seconds body = case keptSearch body of
+  KeptNothing -> True
+  KeptFailure _ -> seconds >= kEmpty keep
+  KeptAnswer -> seconds >= (if either (const True) null (candidatesFrom body) then kEmpty keep else kFound keep)
 
 -- | A search's answer as uniDork keeps it: TMDB's body, byte for byte,
 -- as the "response" of an envelope whose "key" is what was searched

@@ -374,6 +374,7 @@ planMovies o api format intake buffer = case splitMovieFormat format of
             MovieAmbiguous scored -> do
               unresolved tally "no single high-scoring match; the candidates were"
               mapM_ (oSay o . candidate) (take 8 scored)
+            MovieTooShort c fileMin movieMin -> unresolved tally ("too short to be " <> T.unpack (cTitle c) <> ": " <> show fileMin <> " min against " <> show movieMin <> ". A sample?")
             MovieError why -> unresolved tally ("TMDB could not be asked: " <> why)
 
 -- | What the TV rename stage would do with everything in the TV

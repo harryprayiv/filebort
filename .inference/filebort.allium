@@ -1129,6 +1129,52 @@ rule Index {
     -- it fails on the NOT NULL key and the batch goes on; the outcome is the same.
 }
 
+rule Trash {
+    -- The desk throws a file away by moving it to .trash inside the quarantine folder and
+    -- taking it out of the database (filebort-desk.allium, FileIsThrownAway).
+    when: `filebort trash [--empty] [--older-than=DAYS]`
+    ensures: with no flag, what is in the trash is listed: when it was thrown away, its
+             size, where it came from; and their number and size together. Nothing is
+             written.
+    ensures: --empty deletes each of them, file or folder, and its row in desk_discarded.
+             With --older-than=DAYS only what was thrown away more than that many days ago.
+    ensures: only a path inside the quarantine folder's .trash is ever deleted; a row that
+             names any other path is refused and said
+    ensures: this is the one place filebort deletes a video
+    -- Tried 2027-01-01 on the test library: three things listed with their sizes and
+    -- nothing deleted; --older-than=1 found none; --empty deleted each with what lay
+    -- with it and the day's folder, and refused two rows written by hand, one whose
+    -- path was a library folder and one that named the library as its trash. Both
+    -- library folders were still there.
+    -- The desk's unit is the one that has FILEBORT_PATH_QUARANTINE. The command run by
+    -- hand does not, so it goes by the trash each row names and deletes nothing that
+    -- is not inside a folder called .trash.
+}
+
+rule TooShortToBeTheMovie {
+    -- The owner, 2027-01-01: "They are samples that made it into renaming. Blade runner
+    -- is not 5 minutes long."
+    -- Read in Resolve.resolveMovie: a file is matched by its title and year, and its
+    -- length is asked only to choose between two answers that score the same. The
+    -- movie queue leaves out files with "sample" in their names (Plan), and a download
+    -- under 50 MB of video is not sorted in (Sort); a sample that is neither got through.
+    when: movie-resolve matches a file by its title and year, and TMDB gives the movie a
+          runtime, and the file's length is known
+    ensures: a file that runs for less than a fifth of that runtime is not matched. The
+             movie is kept as an offer for it, and the run says both lengths.
+    ensures: it is then under Review, to be said by hand or thrown away
+    ensures: a file said by hand, by an NFO's id or on the desk, is matched whatever its
+             length
+    -- A fifth: the halves and thirds of a movie in several files are well over it.
+    -- Tried 2027-01-01 through the real probe and resolve stages with a stand-in for
+    -- TMDB: a five minute file named Long.Film.1999.1080p, against a movie of 120
+    -- minutes, was "TOO SHORT to be tmdb:9001 Long Film: 5 min against 120", was not
+    -- matched, and was under Review with the movie offered at 30; a file of the same
+    -- name that ran 116 minutes was matched at 50.
+    -- NOT CHANGED: a file already matched. The samples in the library now are there
+    -- until they are thrown away.
+}
+
 rule Versions {
     -- uniDork: Versions.run and qualityScore. NOT uniDork's any more: how copies are
     -- told apart (its analyze, clusterByCut and editionLabel). Changed 2027-01-01 on the

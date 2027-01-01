@@ -442,6 +442,9 @@ resolveMovies identify cfg store raw = do
         record (Store.recordCandidates store (mrId row) scored)
         cSay cfg (headLine <> "  ->  AMBIGUOUS, " <> show (length scored) <> " candidate(s), best " <> show (maximum (0 : map snd scored)) <> " of " <> show scoreThreshold <> " needed")
         forM_ (take 5 scored) $ \(c, sc) -> cSay cfg ("        " <> show sc <> "%  tmdb:" <> show (cId c) <> "  " <> u (cTitle c) <> " (" <> u (T.take 4 (cDate c)) <> ")")
+      MovieTooShort c fileMin movieMin -> do
+        record (Store.recordCandidates store (mrId row) [ (c, min 30 (scoreThreshold - 10)) ])
+        cSay cfg (headLine <> "  ->  TOO SHORT to be tmdb:" <> show (cId c) <> " " <> u (cTitle c) <> ": " <> show fileMin <> " min against " <> show movieMin <> ". A sample? It is under Review, to be said by hand or thrown away")
       MovieError why -> cSay cfg (headLine <> "  ->  error: " <> why)
   cSay cfg ("[resolve] done (" <> show total <> " file(s))")
 

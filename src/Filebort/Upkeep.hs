@@ -17,23 +17,27 @@ module Filebort.Upkeep
   , backupList
   , backupRun
   , repath
+  , trash
+  , inTrash
   ) where
 
 import Control.Monad (forM, forM_, unless, when)
 import Data.ByteString.Char8 qualified as B
-import Data.List (isPrefixOf, isSuffixOf, sortOn)
+import Data.List (isInfixOf, isPrefixOf, isSuffixOf, sortOn)
 import Data.Ord (Down (..))
 import Data.Time.Clock (diffUTCTime, getCurrentTime)
 import Data.Time.Clock.POSIX (utcTimeToPOSIXSeconds)
 import Data.Time.Format (defaultTimeLocale, formatTime)
 import Filebort.Plan (listed, tryIO)
-import Filebort.Database (Store, atomically, command, int, lead, query, s, txt)
+import Filebort.Database (Store, atomically, command, int, lead, query, s, statement, txt)
+import Filebort.Database qualified as D
 import Data.Text qualified as T
 import Data.Text.Encoding (decodeUtf8With)
 import Data.Text.Encoding.Error (lenientDecode)
 import Nixtune.Catalog.Report (recentKept, recentLines)
 import Nixtune.Catalog.Child (capture)
-import System.Directory (createDirectoryIfMissing, doesFileExist, getModificationTime, removeFile, renameFile)
+import Filebort.Tables (discardedDdl)
+import System.Directory (createDirectoryIfMissing, doesFileExist, doesPathExist, getModificationTime, removeDirectory, removeFile, removePathForcibly, renameFile)
 
 column :: Store -> B.ByteString -> IO [String]
 column store sql = map (T.unpack . txt . lead) . filter (not . null) <$> query store [] sql
@@ -232,3 +236,52 @@ repath apply say store from to = atomically store $ do
   say (if apply then "[repath] " <> show (sum counts) <> " path(s) moved from " <> from <> " to " <> to else "[repath] " <> show (sum counts) <> " path(s) begin with " <> from <> ". Nothing was changed; give --apply to move them to " <> to)
   where
     columns = [ ("files", "original_path"), ("files", "proposed_folder"), ("probe_cache", "original_path"), ("library_movies", "folder_path"), ("library_movies", "nfo_path"), ("library_movies", "video_file_path"), ("artwork_log", "path") ]
+
+-- | Whether a path is inside a trash: the trash's own folder is named
+-- `.trash`, the path is under it and goes nowhere else by a `..`.
+-- `filebort trash --empty` deletes nothing this does not pass.
+inTrash :: FilePath -> FilePath -> Bool
+inTrash root path =
+  "/.trash" `isSuffixOf` root
+    && (root <> "/") `isPrefixOf` path
+    && length path > length root + 1
+    && not ("/../" `isInfixOf` (path <> "/"))
+    && not ("/./" `isInfixOf` (path <> "/"))
+
+-- | `filebort trash [--empty] [--older-than=DAYS]`: what the desk threw
+-- away (filebort.allium, Trash). Listed, and with --empty deleted: the
+-- one place filebort deletes a video. A row whose path is not inside
+-- its trash is refused and said, and stays.
+trash :: Bool -> Int -> (String -> IO ()) -> Store -> IO ()
+trash empty olderThan say store = do
+  statement store discardedDdl
+  rows <- query store [ D.n olderThan ] "SELECT d.id, to_char(d.at, 'YYYY-MM-DD HH24:MI'), d.bytes, d.was, d.now_at, d.trash_root FROM desk_discarded d, _in WHERE d.now_at <> '' AND d.at <= now() - make_interval(days => c1::integer) ORDER BY d.id"
+  let sizeSaid :: Integer -> String
+      sizeSaid b
+        | b >= 1073741824 = show (b * 10 `div` 1073741824 `div` 10) <> "." <> show (b * 10 `div` 1073741824 `mod` 10) <> " GB"
+        | otherwise = show (b `div` 1048576) <> " MB"
+      total = sum [ fromIntegral (int b) :: Integer | [ _, _, b, _, _, _ ] <- rows ]
+  say ("[trash] " <> show (length rows) <> " thrown away" <> (if olderThan > 0 then " more than " <> show olderThan <> " day(s) ago" else "") <> ", " <> sizeSaid total <> " together")
+  forM_ rows $ \case
+    [ ident, at, bytes, was, now, rootOf ] -> do
+      let path = T.unpack (txt now)
+          trashRoot = T.unpack (txt rootOf)
+          line = "  " <> T.unpack (txt at) <> "  " <> sizeSaid (fromIntegral (int bytes)) <> "  " <> T.unpack (txt was)
+      if not empty
+        then say line
+        else
+          if not (inTrash trashRoot path)
+            then say ("  REFUSED, not inside a trash, so it is left: " <> path)
+            else do
+              gone <- tryIO (removePathForcibly path)
+              still <- doesPathExist path
+              case gone of
+                Right () | not still -> do
+                  -- The day's folder goes too once it holds nothing.
+                  _ <- tryIO (removeDirectory (reverse (drop 1 (dropWhile (/= '/') (reverse path)))))
+                  command store [ D.n (int ident) ] "DELETE FROM desk_discarded d USING _in WHERE d.id = c1::bigint"
+                  say ("  deleted" <> drop 1 line)
+                Right () -> say ("  NOT deleted, it is still there: " <> path)
+                Left why -> say ("  NOT deleted: " <> path <> ": " <> why)
+    _ -> pure ()
+  unless empty (say "[trash] nothing was deleted. `filebort trash --empty` deletes these for good; with --older-than=DAYS only the older ones.")

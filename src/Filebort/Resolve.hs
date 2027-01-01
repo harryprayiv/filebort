@@ -21,6 +21,7 @@ module Filebort.Resolve
   ( MovieHint (..)
   , MovieOutcome (..)
   , resolveMovie
+  , tooShortFor
   , ShowHint (..)
   , EpisodeOutcome (..)
   , resolveEpisode
@@ -50,6 +51,9 @@ data MovieOutcome
   -- ^ no id, and no title and year to search for
   | MovieNoResults
   | MovieAmbiguous ![(Candidate, Int)]
+  | MovieTooShort !Candidate !Int !Int
+  -- ^ the title and year are this movie's, and the file runs for less
+  -- than a fifth of it: the movie, the file's minutes and the movie's
   | MovieError !String
   deriving stock (Eq, Show)
 
@@ -80,7 +84,16 @@ resolveMovie api fileName seconds hint = case hTmdb hint of
             Just (c, s) -> taken c s
             Nothing -> pure (if null scored then MovieNoResults else MovieAmbiguous scored)
   where
-    taken c s = either (const (MovieError "details fetch failed")) (\m -> MovieResolved m s "title_year") <$> movieDetails api (cId c)
+    -- A file that runs for less than a fifth of the movie it is named
+    -- for is a sample of it, or something else. It is not matched by
+    -- its name; the movie is kept as an offer (TooShortToBeTheMovie).
+    taken c s = do
+      d <- movieDetails api (cId c)
+      pure $ case d of
+        Left _ -> MovieError "details fetch failed"
+        Right m
+          | tooShortFor (mRuntime m) seconds -> MovieTooShort c fileMinutes (mRuntime m)
+          | otherwise -> MovieResolved m s "title_year"
     -- "Series: Name" where TMDB has nothing for the whole of it. The
     -- name alone can be many movies' ("The Return"), so an answer is
     -- taken only when its title, its year and its running time are all
@@ -114,6 +127,13 @@ resolveMovie api fileName seconds hint = case hTmdb hint of
         Right m -> mRuntime m /= 0 && abs (mRuntime m - fileMinutes) <= 15
         Left _ -> False
     filterM' f = fmap concat . mapM (\x -> (\keep -> [ x | keep ]) <$> f x)
+
+-- | Whether a file of so many seconds is too short to be a movie of so
+-- many minutes: under a fifth of it. Nothing is too short for a movie
+-- with no runtime, and a file whose length is not known is not judged.
+-- The halves and thirds of a movie in several files are well over it.
+tooShortFor :: Int -> Double -> Bool
+tooShortFor runtimeMinutes seconds = runtimeMinutes > 0 && seconds > 0 && seconds * 5 < fromIntegral runtimeMinutes * 60
 
 -- | What the folders and NFOs around a TV file say.
 data ShowHint = ShowHint

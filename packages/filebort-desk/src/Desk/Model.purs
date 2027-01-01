@@ -28,6 +28,7 @@ module Desk.Model
   , Offer
   , Pane(..)
   , Pending
+  , Sel
   , Series
   , Sheet(..)
   , State
@@ -35,11 +36,18 @@ module Desk.Model
   , Track
   , Val
   , caps
+  , chosenCount
+  , chosenRow
+  , choiceOf
+  , colSaid
+  , heldIn
   , initial
   , listKeys
   , marksOf
   , pageSize
+  , selOf
   , shared
+  , shownIn
   , stillsAt
   , update
   , windowFor
@@ -50,7 +58,7 @@ import Prelude
 import Data.Array (all, catMaybes, drop, elem, filter, find, findIndex, index, length, nub, null, reverse, slice, sort, take)
 import Data.Int (ceil, floor, toNumber)
 import Data.Int as Int
-import Data.String (Pattern(..), Replacement(..), replaceAll, split, trim)
+import Data.String (Pattern(..), Replacement(..), contains, joinWith, replaceAll, split, toLower, trim)
 import Data.String as String
 import Data.String.CodeUnits (toCharArray)
 import Data.Either (Either(..))
@@ -117,11 +125,30 @@ windowFor over stride total at seen full
       in
         { first: max 0 (((firstSeen - over) / stride) * stride), count: ceil (seen / pitch) + 2 * over + stride }
 
--- | What a column narrows the list to: anything, files whose tag says
+-- | One row of a column: the All row, the files whose tag says
 -- | nothing, or one value.
 data Choice = Any | Without | Is String
 
 derive instance Eq Choice
+derive instance Ord Choice
+
+-- | What a column has chosen (filebort-desk.allium,
+-- | ColumnsHoldSeveralChoices). The model is nixtune's column browser.
+-- |
+-- |   picked   the rows chosen, never Any. None chosen is All.
+-- |   anchor   the last row clicked without shift, which a shift click
+-- |            takes a run from
+-- |   find     what is typed in the column's own box. It narrows what
+-- |            the column shows and nothing else.
+type Sel = { picked :: Array Choice, anchor :: Maybe Choice, find :: String }
+
+nothingChosen :: Sel
+nothingChosen = { picked: [], anchor: Nothing, find: "" }
+
+-- | The most values a column is sent (the api's maxPage). A column that
+-- | came with this many may have been cut short.
+valueCap :: Int
+valueCap = 4000
 
 type Val = { value :: Maybe String, count :: Int }
 
@@ -191,7 +218,11 @@ type Held = { id :: Int, file :: String, was :: String, state :: String, error :
 
 type EditRow = { path :: String, field :: String, value :: String, was :: String, state :: String, error :: String, movedTo :: String }
 
-type Batch = { id :: Int, took :: Int, asked :: Int, rows :: Array EditRow, working :: Boolean }
+-- | A batch of edits as the music desk says it in brief: how many files
+-- | it took of how many were asked, the changes asked, written and
+-- | refused, the files they are in and how many of those moved, and the
+-- | refused changes themselves (at most two hundred).
+type Batch = { id :: Int, took :: Int, asked :: Int, changes :: Int, written :: Int, refused :: Int, files :: Int, moved :: Int, rows :: Array EditRow, working :: Boolean }
 
 -- | One file of the movie and TV library, whole (POST /v1/file).
 type FileInfo =
@@ -263,6 +294,11 @@ data Sheet
   | WrongSheet { reason :: String, note :: String }
   | LabelSheet { word :: String }
   | DrySheet { host :: Host, marks :: Array Int, lines :: Array String }
+  -- A whole list is about to be written to: what is set, in how many
+  -- files, and what narrows them.
+  | EverySheet { sets :: Array (Tuple String String), files :: Int, by :: Array String }
+  -- Files are about to be thrown away: which, and what would go.
+  | ThrowSheet { files :: Array String, lines :: Array String }
 
 type State =
   { music :: Known
@@ -296,9 +332,9 @@ type State =
   , log :: Array String
   , console :: Boolean
   -- music
-  , genre :: Choice
-  , artist :: Choice
-  , album :: Choice
+  , genre :: Sel
+  , artist :: Sel
+  , album :: Sel
   , genres :: Array Val
   , artists :: Array Val
   , albums :: Array Val
@@ -315,6 +351,10 @@ type State =
   , episodes :: Array Episode
   -- what is chosen, and what is said of what is listed
   , picked :: Array String
+  -- The list itself is chosen, by what narrows it, and not its rows
+  -- one by one: everything it holds, in the page or not
+  -- (WholeListIsChosen). Only the music list can be.
+  , everything :: Boolean
   , last :: Maybe String
   , marksOn :: Array MarkOn
   , sheet :: Sheet
@@ -328,10 +368,14 @@ type State =
   , wrongVideo :: Array MarkRow
   , heldMusic :: Array Held
   , heldVideo :: Array Held
+  -- What has been thrown away and is still in the trash: how many
+  -- files, and their bytes together as the desk wrote them.
+  , trashFiles :: Int
+  , trashBytes :: String
   -- Which part of the page has to be drawn again. A part is drawn when
   -- its number changes, and typing changes none of them, so a box
   -- being typed in is never replaced under the cursor.
-  , rev :: { nav :: Int, genre :: Int, artist :: Int, album :: Int, sel :: Int, win :: Int, rows :: Int, pick :: Int, panel :: Int, batch :: Int, detail :: Int, found :: Int, big :: Int, sheet :: Int, review :: Int, console :: Int }
+  , rev :: { nav :: Int, genre :: Int, artist :: Int, album :: Int, box :: Int, sel :: Int, win :: Int, rows :: Int, pick :: Int, panel :: Int, batch :: Int, detail :: Int, found :: Int, big :: Int, sheet :: Int, review :: Int, console :: Int }
   }
 
 initial :: State
@@ -353,9 +397,9 @@ initial =
   , art: 0
   , log: []
   , console: false
-  , genre: Any
-  , artist: Any
-  , album: Any
+  , genre: nothingChosen
+  , artist: nothingChosen
+  , album: nothingChosen
   , genres: []
   , artists: []
   , albums: []
@@ -370,6 +414,7 @@ initial =
   , open: Nothing
   , episodes: []
   , picked: []
+  , everything: false
   , last: Nothing
   , marksOn: []
   , sheet: NoSheet
@@ -382,7 +427,9 @@ initial =
   , wrongVideo: []
   , heldMusic: []
   , heldVideo: []
-  , rev: { nav: 0, genre: 0, artist: 0, album: 0, sel: 0, win: 0, rows: 0, pick: 0, panel: 0, batch: 0, detail: 0, found: 0, big: 0, sheet: 0, review: 0, console: 0 }
+  , trashFiles: 0
+  , trashBytes: "0"
+  , rev: { nav: 0, genre: 0, artist: 0, album: 0, box: 0, sel: 0, win: 0, rows: 0, pick: 0, panel: 0, batch: 0, detail: 0, found: 0, big: 0, sheet: 0, review: 0, console: 0 }
   }
 
 data Action
@@ -394,7 +441,15 @@ data Action
   | Only (Maybe String)
   | Refresh
   -- music
+  -- A column's rows: chosen alone, added or taken out, a run taken
+  -- (and whether it is added to what is chosen), every row the
+  -- column's box shows added, the box typed in, the column cleared.
   | Pick Col Choice
+  | PickAlso Col Choice
+  | PickTo Col Choice Boolean
+  | PickShown Col
+  | TypeCol Col String
+  | ClearCol Col
   | SortBy String
   | More
   | GotValues Col Int (Either String Rows)
@@ -426,10 +481,12 @@ data Action
   -- editing tags
   | TypeField String String
   | ApplyEdit
+  | WriteAll
   | GotBatch (Either String Rows)
   | PollBatch Int
   | GotEdits Int (Either String Rows)
   | UndoBatch
+  | StopBatch
   | ForgetBatch
   -- review
   | GotPending (Either String Rows)
@@ -441,6 +498,13 @@ data Action
   | GotDry Host (Array Int) (Either String Rows)
   | TakeOut
   | PutBack Host Int
+  -- Throwing files away: asked what would go, answered, said yes to,
+  -- done; and what is in the trash.
+  | AskDiscard (Array String)
+  | GotDiscard (Array String) (Either String Rows)
+  | Discard
+  | Discarded (Either String Rows)
+  | GotTrash (Either String Rows)
   | Did Host String (Either String Rows)
   -- one file by itself
   | OpenFile String
@@ -557,9 +621,13 @@ marksOf s key = case find (\x -> x.key == key) (subjects s) of
 -- | What the chosen tracks say in a field: the value they share, or
 -- | nothing when they differ.
 shared :: State -> String -> Maybe String
-shared s field = case nub (map get (filter (\t -> t.path `elem` s.picked) s.tracks)) of
-  [ one ] -> Just one
-  _ -> Nothing
+shared s field =
+  -- With the list itself chosen nothing is said for them: most of its
+  -- files are not in the page to be asked.
+  if s.everything then Nothing
+  else case nub (map get (filter (\t -> t.path `elem` s.picked) s.tracks)) of
+    [ one ] -> Just one
+    _ -> Nothing
   where
   get t = case field of
     "title" -> t.title
@@ -583,11 +651,24 @@ nav :: State -> State
 nav s = s { rev { nav = s.rev.nav + 1 } }
 
 -- One column, drawn again from its top: what it holds has changed.
+-- A column that has something chosen is drawn with its first chosen
+-- row in the page, and the view scrolls it there: it is the row worth
+-- seeing, in a list that may be thousands long.
 column :: Col -> Array Val -> State -> State
 column col held s = case col of
-  Genre -> s { genres = held, wins { genre = atStart }, rev { genre = s.rev.genre + 1 } }
-  Artist -> s { artists = held, wins { artist = atStart }, rev { artist = s.rev.artist + 1 } }
-  Album -> s { albums = held, wins { album = atStart }, rev { album = s.rev.album + 1 } }
+  Genre -> let s1 = s { genres = held } in s1 { wins { genre = around s1 }, rev { genre = s.rev.genre + 1 } }
+  Artist -> let s1 = s { artists = held } in s1 { wins { artist = around s1 }, rev { artist = s.rev.artist + 1 } }
+  Album -> let s1 = s { albums = held } in s1 { wins { album = around s1 }, rev { album = s.rev.album + 1 } }
+  where
+  around s1 = let row = chosenRow col s1 in if row == 0 then atStart else { first: max 0 (((row - 30) / 20) * 20), count: 80 }
+
+-- One column, drawn again from its top, holding what it held: what
+-- its own box shows of it has changed.
+redrawn :: Col -> State -> State
+redrawn col s = case col of
+  Genre -> s { wins { genre = atStart }, rev { genre = s.rev.genre + 1 } }
+  Artist -> s { wins { artist = atStart }, rev { artist = s.rev.artist + 1 } }
+  Album -> s { wins { album = atStart }, rev { album = s.rev.album + 1 } }
 
 -- Which rows of a list are in the page has changed, and nothing else.
 windowed :: State -> State
@@ -612,6 +693,10 @@ choose keys s =
   if sort keys == sort s.picked then s { picked = keys }
   else s { picked = keys, rev { pick = s.rev.pick + 1, panel = s.rev.panel + 1 } }
 
+-- | The list itself is no longer what is chosen.
+letGo :: State -> State
+letGo s = if s.everything then s { everything = false, rev { pick = s.rev.pick + 1, panel = s.rev.panel + 1 } } else s
+
 batched :: State -> State
 batched s = s { rev { batch = s.rev.batch + 1 } }
 
@@ -633,18 +718,118 @@ sheet s = s { rev { sheet = s.rev.sheet + 1 } }
 review :: State -> State
 review s = s { rev { review = s.rev.review + 1 } }
 
-narrowing :: String -> Choice -> Rows
-narrowing name = case _ of
+-- | The lines a column's choice narrows a request by: one for each row
+-- | chosen, and any of them passes a file.
+narrowing :: String -> Sel -> Rows
+narrowing name sel = sel.picked >>= case _ of
   Any -> []
   Without -> [ line [ "without", name ] ]
   Is value -> [ line [ name, value ] ]
+
+-- | Everything that narrows the track list: the three columns, Find,
+-- | and the sounds a mark names. A list is asked for by these lines, and
+-- | a whole list is edited by the same ones.
+narrowedBy :: State -> Rows
+narrowedBy s =
+  narrowing "genre" s.genre <> narrowing "artist" s.artist <> narrowing "album" s.album <> asked s.q
+    <> map (\a -> line [ "audio", a ]) (fromMaybe [] s.sounds)
+
+selOf :: Col -> State -> Sel
+selOf col s = case col of
+  Genre -> s.genre
+  Artist -> s.artist
+  Album -> s.album
+
+setSel :: Col -> Sel -> State -> State
+setSel col sel s = case col of
+  Genre -> s { genre = sel }
+  Artist -> s { artist = sel }
+  Album -> s { album = sel }
+
+heldIn :: Col -> State -> Array Val
+heldIn col s = case col of
+  Genre -> s.genres
+  Artist -> s.artists
+  Album -> s.albums
+
+-- | The row a value of a column is chosen by.
+choiceOf :: Val -> Choice
+choiceOf v = case v.value of
+  Just word | word /= "" -> Is word
+  _ -> Without
+
+-- | What a column shows: its values, narrowed by its own box to those
+-- | that hold what is typed there, without regard to case.
+shownIn :: Col -> State -> Array Val
+shownIn col s =
+  let
+    typed = toLower (trim (selOf col s).find)
+  in
+    if typed == "" then heldIn col s
+    else filter (\v -> contains (Pattern typed) (toLower (fromMaybe "" v.value))) (heldIn col s)
+
+-- | What the head of a column says: how many values, how many of them
+-- | are chosen, and how many its box shows.
+colSaid :: Col -> State -> String
+colSaid col s =
+  let
+    sel = selOf col s
+    held = length (heldIn col s)
+    shown = length (shownIn col s)
+    hidden = length (filter (\c -> not (c `elem` map choiceOf (shownIn col s))) sel.picked)
+  in
+    (if null sel.picked then show held else show (length sel.picked) <> " of " <> show held)
+      <> (if trim sel.find == "" then "" else " \x00b7 " <> show shown <> " shown" <> (if hidden > 0 then ", " <> show hidden <> " chosen not shown" else ""))
+
+-- | The row of a column its first chosen value is on, as the column
+-- | shows it: 0 is the All row, which is where a column with nothing
+-- | chosen, or nothing chosen that it shows, starts.
+chosenRow :: Col -> State -> Int
+chosenRow col s =
+  let
+    picked = (selOf col s).picked
+  in
+    case findIndex (\v -> choiceOf v `elem` picked) (shownIn col s) of
+      Just i -> i + 1
+      Nothing -> 0
+
+-- | How many things are chosen in the list on show: its rows, or all
+-- | it holds when the list itself is chosen.
+chosenCount :: State -> Int
+chosenCount s = if s.everything then s.trackTotal else length (filter (_ `elem` listKeys s) s.picked)
+
+-- | The rows between two rows of a column, both included, in the order
+-- | the column shows them: what a shift click takes. The one row when
+-- | the other is not shown.
+spanBetween :: Choice -> Choice -> Array Choice -> Array Choice
+spanBetween a b shown = case findIndex (_ == a) shown, findIndex (_ == b) shown of
+  Just i, Just j -> slice (min i j) (max i j + 1) shown
+  _, _ -> [ b ]
+
+-- | What narrows the list, in words, for the sheet that asks before a
+-- | whole list is written to.
+narrowSaid :: State -> Array String
+narrowSaid s =
+  one "Genre" s.genre <> one "Artist" s.artist <> one "Album" s.album
+    <> (if s.q == "" then [] else [ "Find: " <> s.q ])
+    <> (case s.sounds of
+          Just ids -> [ show (length ids) <> " marked recordings" ]
+          Nothing -> [])
+  where
+  word = case _ of
+    Is v -> v
+    Without -> "(says nothing)"
+    Any -> ""
+  one name sel =
+    if null sel.picked then []
+    else [ name <> ": " <> joinWith ", " (map word (take 12 sel.picked)) <> (if length sel.picked > 12 then " and " <> show (length sel.picked - 12) <> " more" else "") ]
 
 asked :: String -> Rows
 asked q = if q == "" then [] else [ line [ "q", q ] ]
 
 -- | The list is asked for again from its start, with nothing chosen.
 fresh :: State -> State
-fresh s = choose [] s { seq = s.seq + 1, loading = true, last = Nothing, typed = [] }
+fresh s = choose [] (letGo s { seq = s.seq + 1, loading = true, last = Nothing, typed = [] })
 
 -- | The list is asked for again as far as it has been shown, with what
 -- | is chosen and what is typed kept. A chosen row the answer no
@@ -686,8 +871,7 @@ values s =
 tracksFrom :: State -> Int -> Int -> Cmd
 tracksFrom s offset limit =
   Post Catalog "/v1/query"
-    ( narrowing "genre" s.genre <> narrowing "artist" s.artist <> narrowing "album" s.album <> asked s.q
-        <> map (\a -> line [ "audio", a ]) (fromMaybe [] s.sounds)
+    ( narrowedBy s
         <> [ line [ "every", "1" ], line [ "offset", show offset ], line [ "limit", show limit ] ]
         <> (if s.sort == "" then [] else [ line [ "sort", s.sort ] ])
         <> (if s.desc then [ line [ "desc", "1" ] ] else [])
@@ -713,6 +897,7 @@ reviewing s =
       , Post VideoDesk "/v1/pending-episodes" [] GotWaiting
       , Post VideoDesk "/v1/marks" [ line [ "kind", "wrong" ] ] (GotWrong VideoDesk)
       , Post VideoDesk "/v1/quarantined" [] (GotHeld VideoDesk)
+      , Post VideoDesk "/v1/discarded" [] GotTrash
       ]
     else []
   )
@@ -781,11 +966,47 @@ step action s = case action of
 
   Refresh -> load (nav s)
 
-  Pick col choice ->
-    load case col of
-      Genre -> s { genre = choice, artist = Any, album = Any, rev { sel = s.rev.sel + 1 } }
-      Artist -> s { artist = choice, album = Any, rev { sel = s.rev.sel + 1 } }
-      Album -> s { album = choice, rev { sel = s.rev.sel + 1 } }
+  -- A plain click: the column's only choice, or none for the All row.
+  Pick col choice -> narrowTo col case choice of
+    Any -> (selOf col s) { picked = [], anchor = Nothing }
+    _ -> (selOf col s) { picked = [ choice ], anchor = Just choice }
+
+  -- With ctrl or cmd, or on the row's box: added, or taken out.
+  PickAlso col choice -> case choice of
+    Any -> step (Pick col Any) s
+    _ ->
+      let
+        sel = selOf col s
+      in
+        narrowTo col sel { picked = if choice `elem` sel.picked then filter (_ /= choice) sel.picked else sel.picked <> [ choice ], anchor = Just choice }
+
+  -- With shift: every row shown from the anchor to this one.
+  PickTo col choice also -> case choice of
+    Any -> step (Pick col Any) s
+    _ ->
+      let
+        sel = selOf col s
+        run = spanBetween (fromMaybe choice sel.anchor) choice (map choiceOf (shownIn col s))
+      in
+        narrowTo col sel { picked = if also then nub (sel.picked <> run) else run, anchor = if isJust sel.anchor then sel.anchor else Just choice }
+
+  PickShown col ->
+    let
+      sel = selOf col s
+    in
+      narrowTo col sel { picked = nub (sel.picked <> map choiceOf (shownIn col s)) }
+
+  -- The column's own box narrows what the column shows, so only the
+  -- column is drawn again, from its top. Nothing is asked for.
+  TypeCol col text -> Tuple (redrawn col (setSel col (selOf col s) { find = text } s)) []
+
+  -- The column's clear: its choice let go and its box emptied.
+  ClearCol col ->
+    let
+      sel = selOf col s
+      s1 = (redrawn col (setSel col nothingChosen s)) { rev { box = s.rev.box + 1, sel = s.rev.sel + 1 } }
+    in
+      if null sel.picked then Tuple s1 [] else load s1
 
   SortBy name -> load (if s.sort == name then s { desc = not s.desc } else s { sort = name, desc = false })
 
@@ -805,12 +1026,18 @@ step action s = case action of
             counted = lines <#> \r -> { value: join (index r 0), count: whole 1 r }
             -- A column that holds what it held is left as it is, where
             -- it was scrolled.
-            held = case col of
-              Genre -> s.genres
-              Artist -> s.artists
-              Album -> s.albums
+            held = heldIn col s
+            s1 = if counted == held then s else column col counted s
+            -- A row chosen here that the column no longer holds is let
+            -- go, and everything is asked for again without it
+            -- (ColumnsHoldSeveralChoices). Not when the column came
+            -- full: it may have been cut short.
+            sel = selOf col s1
+            kept = filter (_ `elem` map choiceOf counted) sel.picked
+            anchor = sel.anchor >>= \a -> if a `elem` map choiceOf counted then Just a else Nothing
           in
-            Tuple (if counted == held then s else column col counted s) []
+            if length counted < valueCap && kept /= sel.picked then load ((setSel col sel { picked = kept, anchor = anchor } s1) { rev { sel = s1.rev.sel + 1 } })
+            else Tuple s1 []
 
   GotSounds seq got
     | seq /= s.seq -> Tuple s []
@@ -842,7 +1069,7 @@ step action s = case action of
           in
             Tuple s1 (marking s1)
 
-  ShowSound audio -> load (nav s { tab = MusicTab, only = Nothing, sounds = Just [ audio ], genre = Any, artist = Any, album = Any, q = "" })
+  ShowSound audio -> load (nav s { tab = MusicTab, only = Nothing, sounds = Just [ audio ], genre = nothingChosen, artist = nothingChosen, album = nothingChosen, q = "", rev { box = s.rev.box + 1, sel = s.rev.sel + 1 } })
 
   GotMovies seq more got
     | seq /= s.seq -> Tuple s []
@@ -906,13 +1133,18 @@ step action s = case action of
               else if key `elem` s.picked then filter (_ /= key) s.picked
               else s.picked <> [ key ]
             )
-            s { last = Just key }
+            (letGo s { last = Just key })
         )
         []
 
-  ChooseAll -> Tuple (choose (listKeys s) s) []
+  -- Everything the list holds. When some of it is not in the page, it
+  -- is the list itself that is chosen (WholeListIsChosen).
+  ChooseAll ->
+    if s.tab == MusicTab && length s.tracks < s.trackTotal then
+      Tuple (choose [] s { everything = true, typed = [], last = Nothing, rev { pick = s.rev.pick + 1, panel = s.rev.panel + 1 } }) []
+    else Tuple (choose (listKeys s) (letGo s)) []
 
-  ChooseNone -> Tuple (choose [] s { last = Nothing, typed = [] }) []
+  ChooseNone -> Tuple (choose [] (letGo s { last = Nothing, typed = [] })) []
 
   GotMarksOn seq got
     | seq /= s.seq -> Tuple s []
@@ -975,15 +1207,31 @@ step action s = case action of
     let
       changed = filter (\t -> shared s (fst t) /= Just (snd t)) s.typed
     in
-      if null changed || null s.picked then Tuple s { said = "Nothing was changed in the boxes." } []
+      if s.everything then
+        -- The list itself: asked first, and an empty box sets nothing,
+        -- so a field is never emptied in a whole list by a slip.
+        case filter (\t -> snd t /= "") s.typed of
+          [] -> Tuple s { said = "Nothing was typed in the boxes." } []
+          sets
+            | null (narrowedBy s) -> Tuple s { said = "Choose a genre, an artist or an album, or type in Find, first: the whole library is not changed at once." } []
+            | otherwise -> Tuple (sheet s { sheet = EverySheet { sets, files: s.trackTotal, by: narrowSaid s } }) []
+      else if null changed || null s.picked then Tuple s { said = "Nothing was changed in the boxes." } []
       else
         -- What was chosen has been sent, so it is let go: the next
         -- files can be chosen and typed for while these are written.
-        Tuple (choose [] (batched s { typed = [], last = Nothing, batch = Just { id: 0, took: 0, asked: length s.picked, rows: [], working: true }, said = "" }))
+        Tuple (choose [] (batched s { typed = [], last = Nothing, batch = Just (batchOf 0 0 (length s.picked)), said = "" }))
           [ Post MusicDesk "/v1/edit"
               (map (\t -> line [ "set", fst t, snd t ]) changed <> map (\p -> line [ "file", p ]) s.picked)
               GotBatch
           ]
+
+  -- Yes was said to the sheet: the fields and what narrows the list go
+  -- to the music desk, which finds the files itself.
+  WriteAll -> case s.sheet of
+    EverySheet e ->
+      Tuple (choose [] (letGo (sheet (batched s { sheet = NoSheet, typed = [], last = Nothing, batch = Just (batchOf 0 0 e.files), said = "" }))))
+        [ Post MusicDesk "/v1/edit" (map (\t -> line [ "set", fst t, snd t ]) e.sets <> [ line [ "all", "1" ] ] <> narrowedBy s) GotBatch ]
+    _ -> Tuple s []
 
   GotBatch got -> case got of
     Left why -> failed "The edit was not taken" why (batched s { batch = Nothing })
@@ -993,20 +1241,26 @@ step action s = case action of
         let
           id = whole 0 r
         in
-          Tuple (batched s { batch = Just { id, took: whole 1 r, asked: whole 2 r, rows: [], working: true } }) [ After 400 (PollBatch id) ]
+          Tuple (batched s { batch = Just (batchOf id (whole 1 r) (whole 2 r)) }) [ After 400 (PollBatch id) ]
 
   PollBatch id -> case s.batch of
-    Just b | b.id == id -> Tuple s [ Post MusicDesk "/v1/edits" [ line [ "batch", show id ] ] (GotEdits id) ]
+    Just b | b.id == id -> Tuple s [ Post MusicDesk "/v1/edits" [ line [ "batch", show id ], line [ "brief", "1" ] ] (GotEdits id) ]
     _ -> Tuple s []
 
   GotEdits id got -> case s.batch, got of
     Just b, Right lines | b.id == id ->
       let
-        edits = lines <#> \r -> { path: cell 0 r, field: cell 1 r, value: cell 2 r, was: cell 3 r, state: cell 4 r, error: cell 5 r, movedTo: cell 6 r }
-        working = not (null (filter (\e -> e.state == "asked") edits))
-        s1 = batched s { batch = Just b { rows = edits, working = working } }
+        -- In brief: one line of counts, then the refused changes.
+        sums = fromMaybe [] (find (\r -> cell 0 r == "sum") lines)
+        refusals = filter (\r -> cell 0 r /= "sum") lines <#> \r -> { path: cell 0 r, field: cell 1 r, value: cell 2 r, was: cell 3 r, state: cell 4 r, error: cell 5 r, movedTo: cell 6 r }
+        changes = whole 1 sums
+        written = whole 2 sums
+        refused = whole 3 sums
+        working = written + refused < changes
+        s1 = batched s { batch = Just b { rows = refusals, changes = changes, written = written, refused = refused, files = whole 4 sums, moved = whole 5 sums, working = working } }
       in
-        if working then Tuple s1 [ After 700 (PollBatch id) ]
+        -- A large batch is asked after less often.
+        if working then Tuple s1 [ After (if b.asked > 200 then 2000 else 700) (PollBatch id) ]
         -- The files say something else now, and some have moved. The
         -- list is asked for again; what is chosen and typed stays.
         else again s1
@@ -1014,7 +1268,13 @@ step action s = case action of
     _, _ -> Tuple s []
 
   UndoBatch -> case s.batch of
-    Just b | not b.working -> Tuple (batched s { batch = Just b { working = true, rows = [] } }) [ Post MusicDesk "/v1/undo" [ line [ "batch", show b.id ] ] GotBatch ]
+    Just b | not b.working -> Tuple (batched s { batch = Just (batchOf b.id b.took b.asked) }) [ Post MusicDesk "/v1/undo" [ line [ "batch", show b.id ] ] GotBatch ]
+    _ -> Tuple s []
+
+  -- What is not yet written is not written. The answer is the batch
+  -- in brief, as any asking after it gets.
+  StopBatch -> case s.batch of
+    Just b | b.working && b.id > 0 -> Tuple s [ Post MusicDesk "/v1/stop" [ line [ "batch", show b.id ] ] (GotEdits b.id) ]
     _ -> Tuple s []
 
   ForgetBatch -> Tuple (batched s { batch = Nothing }) []
@@ -1066,6 +1326,54 @@ step action s = case action of
     _ -> Tuple s []
 
   PutBack host id -> Tuple s [ Post host "/v1/restore" [ line [ "id", show id ] ] (Did host "Put back.") ]
+
+  -- What would go is asked first, and shown.
+  AskDiscard files
+    | null files -> Tuple s []
+    | otherwise -> Tuple s [ Post VideoDesk "/v1/discard" (map (\f -> line [ "file", f ]) files <> [ line [ "dry", "1" ] ]) (GotDiscard files) ]
+
+  GotDiscard files got -> case got of
+    Left why -> failed "It cannot be thrown away" why s
+    Right lines ->
+      Tuple (sheet s { sheet = ThrowSheet { files, lines: lines <#> \r -> cell 2 r <> (if cell 4 r /= "" then "  (stays: " <> cell 4 r <> ")" else if cell 3 r == "" then "" else "  \x2192  " <> cell 3 r) } }) []
+
+  Discard -> case s.sheet of
+    ThrowSheet t -> Tuple (sheet s { sheet = NoSheet }) [ Post VideoDesk "/v1/discard" (map (\f -> line [ "file", f ]) t.files) Discarded ]
+    _ -> Tuple s []
+
+  -- What went is gone from the lists in the page too, where they are,
+  -- so nothing is asked for again and no list moves.
+  Discarded got -> case got of
+    Left why -> failed "Nothing was thrown away" why s
+    Right lines ->
+      let
+        gone = map (cell 0) (filter (\r -> cell 4 r == "") lines)
+        stayed = filter (_ /= "") (map (cell 4) lines)
+        -- Where a thing went is a path; for one that was not on disk
+        -- the desk says so in its place.
+        moved = length (filter (\r -> cell 4 r == "" && String.take 1 (cell 3 r) == "/") lines)
+        isGone id = id `elem` gone
+        closing = case s.detail of
+          Just d -> isGone d.id
+          Nothing -> false
+        s1 = s
+          { movies = filter (\m -> not (isGone m.id)) s.movies
+          , movieTotal = s.movieTotal - length (filter (\m -> isGone m.id) s.movies)
+          , episodes = filter (\e -> not (isGone e.id)) s.episodes
+          , detail = if closing then Nothing else s.detail
+          , said = case stayed of
+              [] ->
+                show (length gone) <> (if length gone == 1 then " file is" else " files are") <> " out of the database"
+                  <> (if moved == length gone then ", and in the trash." else ". " <> show moved <> " went to the trash: the rest were not on disk any more.")
+              _ -> show (length gone) <> " thrown away, " <> show (length stayed) <> " stayed: " <> fromMaybe "" (first stayed)
+          }
+        s2 = windowed (remarked (choose (filter (not <<< isGone) s1.picked) (if closing then detailed s1 else s1)))
+      in
+        Tuple s2 (reviewing s2)
+
+  GotTrash got -> case got of
+    Right lines | Just r <- first lines -> Tuple (review s { trashFiles = whole 0 r, trashBytes = cell 1 r }) []
+    _ -> Tuple s []
 
   Did host what got -> case got of
     Left why -> failed "It was not done" why s
@@ -1329,6 +1637,17 @@ step action s = case action of
     Left why -> failed "The movie and TV desk" why s
     Right lines -> Tuple (review s { waiting = lines <#> \r -> { id: cell 0 r, name: cell 1 r, folder: cell 2 r, title: cell 3 r, year: cell 4 r, hint: cell 5 r, hintName: cell 6 r } }) []
   where
+  -- A column's choice becomes this. When it is not the rows it had,
+  -- everything the column narrows is asked for again; the other
+  -- columns keep what they have chosen.
+  narrowTo col sel =
+    let
+      s1 = (setSel col sel s) { rev { sel = s.rev.sel + 1 } }
+    in
+      if sel.picked == (selOf col s).picked then Tuple s1 [] else load s1
+
+  batchOf id took asking = { id, took, asked: asking, changes: 0, written: 0, refused: 0, files: 0, moved: 0, rows: [], working: true }
+
   typing change = case s.detail of
     Just d -> Tuple s { detail = Just (change d) } []
     Nothing -> Tuple s []

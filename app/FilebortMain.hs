@@ -105,6 +105,9 @@ usage =
     , "                              beside the name it was given; nothing is written"
     , "    keys                      is each key there, and does its service accept it; no key is printed"
     , "    pending                   the movie files resolve could not place, with what TMDB offered"
+    , "    trash [--empty] [--older-than=DAYS]"
+    , "                              what the desk threw away, and with --empty its deletion for good:"
+    , "                              the one command here that deletes a video"
     , "    desk                      answer a page over HTTP, for ever: the library to look at, marks, a movie assigned"
     , "                              by hand, a file taken out. FILEBORT_DESK_LISTEN (127.0.0.1:8613) is where;"
     , "                              FILEBORT_PATH_QUARANTINE is where a file taken out is held, on the library's file system;"
@@ -337,6 +340,9 @@ verb name rest = case name of
   "check-names" -> staged (\c st -> checkNames c st (fromMaybe 20 (listToMaybe [ k | f <- rest, Just v <- [ dropPrefix "--show=" f ], Just k <- [ readNat v ] ])))
   "keys" -> keys
   "pending" -> withStore True (pending putStrLn)
+  -- What the desk threw away, and with --empty its deletion: the one
+  -- command here that deletes a video.
+  "trash" -> withStore True (trash ("--empty" `elem` rest) (fromMaybe 0 (listToMaybe [ k | f <- rest, Just v <- [ dropPrefix "--older-than=" f ], Just k <- [ readNat v ] ])) putStrLn)
   -- The desk: a door for a page to look at the library, mark what is
   -- wrong in it, assign a movie by hand and take a file out
   -- (Filebort.VideoDesk). It runs until it is stopped.

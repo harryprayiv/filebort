@@ -12,7 +12,9 @@ import Data.Either (Either(..))
 import Data.Foldable (foldl)
 import Data.Maybe (Maybe(..))
 import Data.Tuple (Tuple(..), fst, snd)
-import Desk.Model (Action(..), Choice(..), Cmd(..), Col(..), Host(..), Pane(..), Sheet(..), State, Tab(..), initial, listKeys, marksOf, shared, update, windowFor)
+import Data.String (Pattern(..), contains)
+import Data.String as Data.String
+import Desk.Model (Action(..), Choice(..), Cmd(..), Col(..), Host(..), Pane(..), Sheet(..), State, Tab(..), chosenCount, chosenRow, colSaid, initial, listKeys, marksOf, selOf, shared, shownIn, update, windowFor)
 import Desk.Wire (Rows, parse, render)
 import Effect (Effect)
 import Effect.Console (log)
@@ -48,6 +50,10 @@ videoHere = desk "library\tvideo\nedits\t0\nassign\t0\nquarantine\t1\nreasons\tw
 
 track :: String -> String -> String -> String
 track path audio genre = path <> "\t" <> audio <> "\tTitle\tArtist\t\\N\tAlbum\t1959\t\\N\t" <> genre <> "\t1\t1\t2000\tflac\t44100\t16\t2\t900\t1000\t1\t0\t\\N\t1\t3\n"
+
+-- | A track's line whose result is said to hold so many rows.
+trackOf :: Int -> String -> String -> String -> String
+trackOf total path audio genre = path <> "\t" <> audio <> "\tTitle\tArtist\t\\N\tAlbum\t1959\t\\N\t" <> genre <> "\t1\t1\t2000\tflac\t44100\t16\t2\t900\t1000\t1\t0\t\\N\t1\t" <> show total <> "\n"
 
 main :: Effect Unit
 main = do
@@ -112,19 +118,22 @@ main = do
   check "boxes left as they were write nothing" (asked (snd (update ApplyEdit (after [ TypeField "genre" "music" ] one))) == [])
   let batch = fst (update (GotBatch (desk "12\t2\t2\n")) (fst (update ApplyEdit typed)))
   check "a batch is watched while any of it is still asked"
-    (asked (snd (update (GotEdits 12 (desk "a.flac\tgenre\tHard Bop\tmusic\tapplied\t\\N\t\\N\nb.flac\tgenre\tHard Bop\tmusic\tasked\t\\N\t\\N\n")) batch)) == [ "AFTER 700" ])
+    (asked (snd (update (GotEdits 12 (desk "sum\t2\t1\t0\t2\t0\n")) batch)) == [ "AFTER 700" ])
   check "when a batch is done the list is asked for again"
-    (length (asked (snd (update (GotEdits 12 (desk "a.flac\tgenre\tHard Bop\tmusic\tapplied\t\\N\t\\N\n")) batch))) == 4)
+    (length (asked (snd (update (GotEdits 12 (desk "sum\t2\t2\t0\t2\t0\n")) batch))) == 4)
   check "a reply about another batch is left alone" (asked (snd (update (GotEdits 11 (desk "")) batch)) == [])
 
   -- The cursor (PageKeepsTheCursor).
   let sent = fst (update ApplyEdit typed)
   check "what was sent to be written is let go, so the next files can be chosen" (sent.picked == [] && sent.rev.panel /= typed.rev.panel)
   let next = after [ GotBatch (desk "12\t2\t2\n"), Toggle "c.flac" false, TypeField "genre" "Bebop" ] sent
-  let watched = fst (update (GotEdits 12 (desk "a.flac\tgenre\tHard Bop\tmusic\tasked\t\\N\t\\N\n")) next)
+  let watched = fst (update (GotEdits 12 (desk "sum\t2\t0\t0\t2\t0\n")) next)
   check "a batch being watched does not draw the boxes again" (watched.rev.panel == next.rev.panel && watched.rev.batch /= next.rev.batch)
-  let finished = fst (update (GotEdits 12 (desk "a.flac\tgenre\tHard Bop\tmusic\tapplied\t\\N\t\\N\n")) next)
+  let finished = fst (update (GotEdits 12 (desk "sum\t2\t1\t1\t2\t0\nb.flac\tgenre\tHard Bop\tmusic\tfailed\tthe file is read only\t\\N\n")) next)
   check "a batch finishing keeps what has been chosen and typed since" (finished.picked == [ "c.flac" ] && finished.typed == next.typed && finished.rev.panel == next.rev.panel)
+  check "a batch says in brief how far it is, and what was refused"
+    (map (\b -> [ b.changes, b.written, b.refused, b.files ]) finished.batch == Just [ 2, 1, 1, 2 ] && map (map _.error <<< _.rows) finished.batch == Just [ "the file is read only" ] && map _.working finished.batch == Just false)
+  check "how a batch is doing is asked for in brief" (asked (snd (update (PollBatch 12) batch)) == [ "POST music/v1/edits batch\t12\nbrief\t1\n" ])
   let relisted = fst (update (GotTracks finished.seq false (desk (track "a.flac" "s1" "Hard Bop" <> track "c.flac" "s3" "Jazz"))) finished)
   check "the list coming again does not draw the boxes again while what is chosen is still listed" (relisted.picked == [ "c.flac" ] && relisted.rev.panel == next.rev.panel)
   check "a chosen file the list no longer has is let go"
@@ -213,7 +222,7 @@ main = do
   -- Taking out.
   let review = after [ Go ReviewTab ] both
   check "review asks both doors what waits"
-    (asked (snd (update (Go ReviewTab) both)) == [ "POST video/v1/pending ", "POST video/v1/pending-episodes ", "POST video/v1/marks kind\twrong\n", "POST video/v1/quarantined ", "POST music/v1/marks kind\twrong\n", "POST music/v1/quarantined " ])
+    (asked (snd (update (Go ReviewTab) both)) == [ "POST video/v1/pending ", "POST video/v1/pending-episodes ", "POST video/v1/marks kind\twrong\n", "POST video/v1/quarantined ", "POST video/v1/discarded ", "POST music/v1/marks kind\twrong\n", "POST music/v1/quarantined " ])
   check "taking out first asks what would go" (asked (snd (update (AskTakeOut VideoDesk [ 3 ]) review)) == [ "POST video/v1/quarantine mark\t3\ndry\t1\n" ])
   let dry = fst (update (GotDry VideoDesk [ 3 ] (desk "3\t9\t/m/Heat (1995)\t/q/Movies/Heat (1995)\t\\N\n")) review)
   check "what would go is shown before anything moves"
@@ -285,4 +294,108 @@ main = do
   check "after another tab, the list of shows starts at its top" (again7.resume == 0.0 && again7.left == Nothing)
   check "a picture set from the page is asked for again, and one that was refused is not"
     ((fst (update (ArtDone (desk "ok\n")) cared)).art == cared.art + 1 && (fst (update (ArtDone (Left "400: no")) cared)).art == cared.art)
+  -- filebort-desk.allium, ColumnsHoldSeveralChoices and ColumnIsSearched
+  let cols = after
+        [ GotValues Genre both.seq (desk "\\N\t4\nHip Hop\t9\nhip-hop\t3\nJazz\t7\nRap\t5\nrap\t2\n")
+        , GotValues Artist both.seq (desk "Ahmad Jamal\t7\nMF DOOM\t12\n")
+        ]
+        both
+  let two = after [ Pick Genre (Is "Rap"), PickAlso Genre (Is "rap") ] cols
+  check "a second value is added to a column's choice, and the files of either are asked for"
+    ( (selOf Genre two).picked == [ Is "Rap", Is "rap" ]
+        && asked (snd (update (PickAlso Genre (Is "rap")) (after [ Pick Genre (Is "Rap") ] cols))) ==
+          [ "POST catalog/v1/values of\tgenre\n"
+          , "POST catalog/v1/values of\tartist\ngenre\tRap\ngenre\trap\n"
+          , "POST catalog/v1/values of\talbum\ngenre\tRap\ngenre\trap\n"
+          , "POST catalog/v1/query genre\tRap\ngenre\trap\nevery\t1\noffset\t0\nlimit\t200\n"
+          ]
+    )
+  check "the same click again takes the value out" ((selOf Genre (after [ PickAlso Genre (Is "rap") ] two)).picked == [ Is "Rap" ])
+  check "a plain click makes a value the column's only choice" ((selOf Genre (after [ Pick Genre (Is "Jazz") ] two)).picked == [ Is "Jazz" ])
+  check "the All row lets go of all a column has chosen" ((selOf Genre (after [ Pick Genre Any ] two)).picked == [])
+  check "a click with shift takes every value shown from the last one clicked"
+    ((selOf Genre (after [ Pick Genre (Is "Hip Hop"), PickTo Genre (Is "Jazz") false ] cols)).picked == [ Is "Hip Hop", Is "hip-hop", Is "Jazz" ])
+  check "a run taken with ctrl as well is added to what is chosen"
+    ((selOf Genre (after [ Pick Genre (Is "Rap"), PickAlso Genre (Is "Hip Hop"), PickTo Genre (Is "hip-hop") true ] cols)).picked == [ Is "Rap", Is "Hip Hop", Is "hip-hop" ])
+  check "the files whose tag says nothing are a value like another, chosen beside the rest"
+    (asked (snd (update (PickAlso Genre Without) (after [ Pick Genre (Is "Rap") ] cols)))
+        == [ "POST catalog/v1/values of\tgenre\n", "POST catalog/v1/values of\tartist\ngenre\tRap\nwithout\tgenre\n", "POST catalog/v1/values of\talbum\ngenre\tRap\nwithout\tgenre\n", "POST catalog/v1/query genre\tRap\nwithout\tgenre\nevery\t1\noffset\t0\nlimit\t200\n" ])
+  let withArtist = after [ Pick Artist (Is "MF DOOM"), Pick Genre (Is "Rap") ] cols
+  check "a choice in one column leaves another column's choice as it is"
+    ((selOf Artist withArtist).picked == [ Is "MF DOOM" ] && (selOf Artist (after [ Pick Genre Any ] withArtist)).picked == [ Is "MF DOOM" ])
+  check "a column that comes again is drawn at its first chosen row"
+    (chosenRow Artist (after [ Pick Genre Any ] withArtist) == 2 && chosenRow Genre cols == 0
+        && (fst (update (GotValues Artist withArtist.seq (desk (Data.String.joinWith "" (map (\i -> "A" <> show (1000 + i) <> "\t1\n") (Data.Array.range 1 400)) <> "MF DOOM\t12\n"))) withArtist)).wins.artist == { first: 360, count: 80 })
+  let dropped = update (GotValues Artist withArtist.seq (desk "Ahmad Jamal\t7\n")) withArtist
+  check "a value chosen in a column that the column no longer holds is let go, and the list asked for again"
+    ((selOf Artist (fst dropped)).picked == [] && (fst dropped).seq /= withArtist.seq && length (asked (snd dropped)) == 4)
+  let searched = update (TypeCol Genre " HIP ") cols
+  check "a column's own box narrows what the column shows, without case, and asks for nothing"
+    (map _.value (shownIn Genre (fst searched)) == [ Just "Hip Hop", Just "hip-hop" ] && asked (snd searched) == [] && (fst searched).rev.genre /= cols.rev.genre && (fst searched).seq == cols.seq)
+  check "the box narrows no other column and nothing that is chosen"
+    (length (shownIn Artist (fst searched)) == 2 && (selOf Genre (after [ Pick Genre (Is "Jazz"), TypeCol Genre "hip" ] cols)).picked == [ Is "Jazz" ])
+  check "every value the box shows is added to what is chosen"
+    ((selOf Genre (after [ Pick Genre (Is "Rap"), TypeCol Genre "hip", PickShown Genre ] cols)).picked == [ Is "Rap", Is "Hip Hop", Is "hip-hop" ])
+  check "a shift click takes the run as the column shows it"
+    ((selOf Genre (after [ TypeCol Genre "p", Pick Genre (Is "hip-hop"), PickTo Genre (Is "rap") false ] cols)).picked == [ Is "hip-hop", Is "Rap", Is "rap" ])
+  check "the head of a column says how many it holds, how many are chosen and how many are shown"
+    (colSaid Genre cols == "6" && colSaid Genre two == "2 of 6" && colSaid Genre (after [ TypeCol Genre "hip" ] two) == "2 of 6 \x00b7 2 shown, 2 chosen not shown")
+  let cleared = update (ClearCol Genre) (after [ TypeCol Genre "hip" ] two)
+  check "a column's clear lets go of its choice, empties its box and asks for the list again"
+    ((selOf Genre (fst cleared)).picked == [] && (selOf Genre (fst cleared)).find == "" && (fst cleared).rev.box /= two.rev.box && length (asked (snd cleared)) == 4)
+
+  -- filebort-desk.allium, WholeListIsChosen
+  let long = fst (update (GotTracks two.seq false (desk (trackOf 5000 "a.flac" "s1" "Rap" <> trackOf 5000 "b.flac" "s2" "rap"))) two)
+  let whole = after [ ChooseAll ] long
+  check "All takes the list itself when not all of it is in the page" (whole.everything && whole.picked == [] && chosenCount whole == 5000)
+  check "All takes the rows themselves when they are all in the page" (not (after [ ChooseAll ] listed).everything && (after [ ChooseAll ] listed).picked == [ "a.flac", "b.flac", "c.flac" ])
+  check "with the list itself chosen no box says what the files share" (shared whole "genre" == Nothing)
+  check "with the list itself chosen, marks are put on nothing" (asked (snd (update (Favorite true) whole)) == [])
+  let asking = update ApplyEdit (after [ TypeField "genre" "Rap", TypeField "title" "" ] whole)
+  check "writing to a whole list asks first, and sends nothing"
+    ( asked (snd asking) == [] && case (fst asking).sheet of
+        EverySheet e -> e.sets == [ Tuple "genre" "Rap" ] && e.files == 5000 && e.by == [ "Genre: Rap, rap" ]
+        _ -> false
+    )
+  check "yes sends the fields and what narrows the list, and no path"
+    (asked (snd (update WriteAll (fst asking))) == [ "POST music/v1/edit set\tgenre\tRap\nall\t1\ngenre\tRap\ngenre\trap\n" ])
+  check "after yes the list itself is let go and the batch is of all its files"
+    (not (fst (update WriteAll (fst asking))).everything && map _.asked (fst (update WriteAll (fst asking))).batch == Just 5000)
+  check "a batch being written can be stopped, and one that is done cannot"
+    (asked (snd (update StopBatch batch)) == [ "POST music/v1/stop batch\t12\n" ] && asked (snd (update StopBatch finished)) == [])
+  check "a large batch is asked after every two seconds"
+    (asked (snd (update (GotEdits 12 (desk "sum\t5000\t10\t0\t5000\t0\n")) (fst (update (GotBatch (desk "12\t5000\t5000\n")) (fst (update WriteAll (fst asking))))))) == [ "AFTER 2000" ])
+  let unbound = fst (update (GotTracks both.seq false (desk (trackOf 90000 "a.flac" "s1" "Rap"))) both)
+  check "a whole list that nothing narrows is not written to"
+    (case (fst (update ApplyEdit (after [ ChooseAll, TypeField "genre" "Rap" ] unbound))).sheet of
+        NoSheet -> true
+        _ -> false)
+  check "a row chosen by hand lets the list itself go" (not (after [ Toggle "a.flac" false ] whole).everything && (after [ Toggle "a.flac" false ] whole).picked == [ "a.flac" ])
+  check "anything that changes what the list holds lets the list itself go" (not (after [ Pick Genre (Is "Jazz") ] whole).everything && not (after [ TypeQ "x", Search ] whole).everything)
+  check "more rows coming leave the list itself chosen"
+    ((fst (update (GotTracks whole.seq true (desk (trackOf 5000 "c.flac" "s3" "Rap"))) whole)).everything)
+
+  -- filebort-desk.allium, FileIsThrownAway
+  let films = fst (update (Go MoviesTab) both)
+  let filmsIn = fst (update (GotMovies films.seq false (desk "7\t603\tThe Matrix\t1999\tlibrary\t/lib/The Matrix/m.mkv\t1080\thevc\t900\tm.mkv\t\\N\t\\N\t\\N\t2\n8\t78\tBlade Runner\t1982\tlibrary\t/lib/Blade Runner/sample.mkv\t480\th264\t40\tsample.mkv\t\\N\t\\N\t\\N\t2\n")) films)
+  let lookedAt = fst (update (OpenFile "8") filmsIn)
+  check "what would go is asked before anything is thrown away"
+    (asked (snd (update (AskDiscard [ "8" ]) lookedAt)) == [ "POST video/v1/discard file\t8\ndry\t1\n" ])
+  let sheeted = fst (update (GotDiscard [ "8" ] (desk "8\tmovie\t/lib/Blade Runner\t/q/.trash/2027-01-01/Blade Runner\t\\N\n")) lookedAt)
+  check "the page says what would go and where"
+    (case sheeted.sheet of
+        ThrowSheet t -> t.files == [ "8" ] && t.lines == [ "/lib/Blade Runner  \x2192  /q/.trash/2027-01-01/Blade Runner" ]
+        _ -> false)
+  check "yes throws it away" (asked (snd (update Discard sheeted)) == [ "POST video/v1/discard file\t8\n" ])
+  let thrown = update (Discarded (desk "8\tmovie\t/lib/Blade Runner\t/q/.trash/2027-01-01/Blade Runner\t\\N\n")) (fst (update Discard sheeted))
+  check "what was thrown away is gone from the list and its view is closed, and the list is not asked for again"
+    (map _.id (fst thrown).movies == [ "7" ] && (fst thrown).movieTotal == 1 && (fst thrown).detail == Nothing && (fst thrown).rev.rows == sheeted.rev.rows)
+  check "what was thrown away is said, and what was not on disk is not said to be in the trash"
+    ((fst thrown).said == "1 file is out of the database, and in the trash."
+        && (fst (update (Discarded (desk "8\tmovie\t/lib/a\t/q/.trash/d/a\t\\N\n9\tmovie\t/lib/b\tit is not on disk any more; only the database forgets it\t\\N\n")) sheeted)).said == "2 files are out of the database. 1 went to the trash: the rest were not on disk any more.")
+  check "what stayed is said with its reason"
+    (contains (Pattern "stayed: the quarantine folder") (fst (update (Discarded (desk "8\tmovie\t/lib/Blade Runner\t\\N\tthe quarantine folder is on another file system\n")) sheeted)).said
+        && map _.id (fst (update (Discarded (desk "8\tmovie\t/lib/Blade Runner\t\\N\tthe quarantine folder is on another file system\n")) sheeted)).movies == [ "7", "8" ])
+  check "what is in the trash is said under Review"
+    ((fst (update (GotTrash (desk "3\t4100000000\n")) both)).trashFiles == 3 && (fst (update (GotTrash (desk "3\t4100000000\n")) both)).trashBytes == "4100000000")
   log "filebort-desk: Model cases passed"

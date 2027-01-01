@@ -888,6 +888,192 @@ rule PicturesAreKeptByTheBrowser {
     -- NOT CHANGED: a poster is sent as the file it is, whole, however small the card.
 }
 
+rule ColumnsHoldSeveralChoices {
+    -- The owner, 2027-01-01 15:52: "I STILL cannot select multiple items in a column to
+    -- perhaps make all of the variations of Rap into Rap and Soft Rock into Adult
+    -- Contemporary. I want to change anything with hip-hop in the name into hip hop
+    -- (within reason) ... This needs to take lots of influence from Nixtune's 3 column
+    -- view."
+    --
+    -- Until this rule a column held one value or none (Choice: Any, Without, Is), and a
+    -- choice in a column put every column to its right back to All. The model is now
+    -- nixtune's (its packages/nixtune-web/src/Browse.purs and Browsing.valueChosen):
+    -- a selection and an anchor for each column, and A CHOICE IN ONE COLUMN IS THAT
+    -- COLUMN'S ALONE.
+    ensures: each of the three columns holds any number of chosen values. None chosen is
+             All, and the All row is the one marked then. "(says nothing)", the files
+             whose tag is empty, is a value like any other.
+    ensures: a plain click on a value makes it the column's only choice
+    ensures: a click with ctrl or cmd, or on the box at the value's left, adds the value to
+             the choice or takes it out, and leaves the rest chosen. The box is there so
+             that a phone and a television, which have no ctrl, can choose several.
+    ensures: a click with shift takes every value shown from the last value clicked without
+             shift to this one, in place of what was chosen; with ctrl or cmd as well,
+             added to it
+    ensures: the All row, and the clear in the column's head, let go of everything the
+             column has chosen
+    ensures: the head of a column says how many values it holds, and "n of m" once some are
+             chosen
+    ensures: the track list holds the files that, for every column with a choice, have one
+             of the values chosen there
+    ensures: changing or clearing one column's choice leaves every other column's choice as
+             it is. The columns to its right are listed again under it, and a value chosen
+             there that the new list no longer holds is let go when that list comes, and
+             the track list is asked for again without it.
+    ensures: a column that comes again with something chosen in it is drawn at its first
+             chosen row
+    -- A column is sent at most 4000 values (the api's maxPage). A column that came with
+    -- that many may have been cut short, so nothing chosen in it is let go for not
+    -- being among them.
+    -- CHANGED by this rule, and said to the owner: a choice in a column no longer puts
+    -- the columns to its right back to All.
+    -- Tried 2027-01-01 in headless Chrome against the real doors, at 1500 px by mouse
+    -- and at 390 px by touch. A click, then a shift click on the fourth value shown:
+    -- four chosen. A ctrl click on the second: three. A plain click: one. Two values
+    -- chosen by their boxes by touch on the phone's size. The head said "3 of 42".
+    -- Three genres and their artist chosen, then the genre column put back to All: the
+    -- artist was still chosen and the column was drawn at its row. A genre the artist
+    -- has no file of chosen: the artist was let go and the list was that genre's 1000.
+    -- One query of two genres and "without genre": 3336 files, the 3334 with none and
+    -- the two.
+    -- NOT TRIED: blade's library, a real phone or television, Firefox.
+}
+
+rule ColumnIsSearched {
+    -- The owner's example: every genre with "hip" in its name, chosen together, to be
+    -- given one spelling. Find narrows the whole library by a word anywhere in a file's
+    -- tags, which is another question.
+    ensures: each column has a box of its own. What is typed in it narrows the values the
+             column shows to those that hold it, without regard to case, and narrows
+             nothing else: not the other columns, not the tracks, not what is chosen.
+    ensures: with something typed, the column offers to choose every value it shows, which
+             adds them to what the column has chosen
+    ensures: a value that is chosen and not shown stays chosen, and the head's count says so
+    ensures: a shift click takes the run between two values as the column shows them
+    ensures: the column's clear empties its box as well as letting go of its choice
+    -- Tried 2027-01-01 in headless Chrome: "hop" typed in the genre column's box showed
+    -- three of 42 genres, the focus stayed in the box, and the track list was not asked
+    -- for again. "Choose these 3" chose them and the list became their five files.
+    -- "rap" typed then, and one value's box clicked: "4 of 42, 2 shown, 3 chosen
+    -- not shown".
+}
+
+rule WholeListIsChosen {
+    -- Until this rule "All shown" chose the rows that had come to the page, two hundred
+    -- at a time, so a genre of ten thousand files could not be given another name.
+    ensures: "All N" in the panel, and ctrl or cmd with A while the track list has the
+             focus, choose everything the list holds. When every row is in the page that
+             is those rows, chosen as if by hand. When some are not, it is the list
+             itself that is chosen, by what narrows it.
+    ensures: with the list itself chosen, each tag box is empty and says it sets its field
+             in all N files, and only a box that is typed in is written
+    ensures: with the list itself chosen, writing asks first, on a sheet that says each
+             field and its new value, how many files, and what narrows them. Nothing is
+             sent before the answer.
+    ensures: the music desk is then sent the fields and what narrows the list, not a path
+             for each file, and finds the files itself by the catalog's own rule for
+             those lines (Api.narrowingOf, the rule /v1/query and /v1/values use)
+    ensures: the music desk refuses such a request when nothing narrows it, and when it is
+             of more than 20,000 files
+    ensures: favorites, wrong marks and labels are put on rows chosen by hand. They are not
+             offered while the list itself is chosen.
+    ensures: anything that changes what the list holds, a column, Find or a sort, lets the
+             choice of the list itself go
+    ensures: an empty box sets nothing in a whole list, so a field is not emptied in every
+             file by a slip
+    -- Tried 2027-01-01 end to end, page to file: 260 real FLAC files in three spellings
+    -- of one genre (soul 87, SOUL 87, Soul 86), 200 of them in the page. The three
+    -- genres chosen through the column's box, ctrl with A in the list: "All 260
+    -- chosen", every row marked, no mark offered, no text selected. "Soul" typed for
+    -- the genre and Write: the sheet said 260 files, "Genre: soul, SOUL, Soul" and
+    -- "Genre becomes Soul", and nothing had been sent. After yes: 260 of 260 changes
+    -- written in 45 seconds, the catalog held Soul 260, and ffprobe read Soul from the
+    -- files, the 259th too. Undo put the 174 that had been changed back: 87, 86, 87.
+    -- The desk by curl: nothing narrowing it refused, a list of no file refused, and
+    -- three spellings of Hip Hop made one, the file that said it already counted as
+    -- written and not touched.
+    -- NOT TRIED: a request of more than 20,000 files (the test library's largest
+    -- list by genre lines was 18,667, which was taken, and cleared again by hand).
+    -- NOT TRIED: blade.
+}
+
+rule BatchSaysHowFarItIs {
+    ensures: the page asks how a batch of edits is doing in brief: how many changes were
+             asked, written and refused, in how many files, how many files moved, and the
+             refused ones with their reasons, at most two hundred of them
+    ensures: it asks again after 700 ms for a batch of up to two hundred files and after
+             two seconds for a larger one, until none is waiting
+    ensures: a batch that is being written can be stopped. Every change of it still
+             waiting is then refused, as stopped, and is not written; what was written
+             stays and can be undone like any batch.
+    -- Before, every row of the batch was sent at every asking, which for the two
+    -- hundred rows a page could choose was small.
+    -- Tried 2027-01-01: a batch of 10,000 changes to files that are not on disk (so
+    -- each was refused as it was tried) said "2820 refused" while it worked; Stop
+    -- ended it at once with the other 4780 refused as stopped; the page listed the
+    -- first 200 refusals and said so.
+    -- ONE WORKER writes every batch in the order they were asked. A batch of thousands
+    -- is hours of work, and a batch asked after it waits for it.
+}
+
+rule ChoosingSelectsNoText {
+    -- The owner: "if I shift click on tracks the selection from my machine also selects
+    -- all text and I have to click and unclick one item to get that to go away."
+    ensures: the rows of a column, of the track list, of the cards and of a show's episodes
+             cannot be selected as text, and a click with shift on one selects no text
+             anywhere in the page
+    -- A title can therefore not be copied out of a list. A track's path, in the panel
+    -- when one is chosen, and everything in a file's own view still can.
+    -- Tried 2027-01-01 in headless Chrome: a click on the second track and a shift
+    -- click on the seventh chose six rows, and the page's selection was empty. The
+    -- same after a shift and a ctrl click in a column, and after ctrl with A.
+    -- NOT TRIED: his browser. The rule is by the stylesheet (user-select) and by the
+    -- button going down with shift being stopped, so that either is enough.
+}
+
+rule FileIsThrownAway {
+    -- The owner: "I also have some files that are junk and I can't tell the desk program
+    -- to throw them away into the trash. They are samples that made it into renaming ...
+    -- So I marked them as wrong and desk is waiting patiently for me to rename them when
+    -- I never intend to. I intend to delete them and remove them from everything."
+    when: a person throws a movie or TV file away: from its own view, from its wrong mark
+          under Review, or from where it is held
+    requires: the desk has a quarantine folder. The trash is the folder .trash inside it,
+              so it is on the library's file system and the desk can write there.
+    ensures: the page first says what would go, and nothing moves before the answer
+    ensures: what goes is the file with everything that carries its name (its NFO, its
+             pictures, its subtitles); or, for a movie that is alone in a folder of its
+             own directly under the library or the buffer, that folder whole
+    ensures: it is moved, not deleted, to the trash, under the folder it came from; a name
+             already taken there gets a number
+    ensures: the file is then gone from the renamer's database: its row in files, and with
+             it its matches, the offers for it and its subtitle audit; its folder's row in
+             the library's index with the versions, stamps and runtime audit that hang
+             on it; and it is no longer listed as held
+    ensures: every open mark on it is settled as "discarded", so Review stops asking
+    ensures: what was thrown away, from where, where it is now, its size and when, is kept
+             in desk_discarded
+    ensures: a file that is not on disk any more is still taken out of the database
+    ensures: Review says how many files are in the trash and how large they are together
+    ensures: each thing thrown away has a folder of its own in the trash, under the day
+             and named by the file's number, and what went with it lies there with it
+    -- Nothing is deleted by the desk. `filebort trash` and `filebort trash --empty`
+    -- (filebort.allium, Trash) are the only way a video is deleted.
+    -- Tried 2027-01-01 from the page against the real desk and PostgreSQL 16. A movie
+    -- alone in its library folder, from its own view: asked first with the folder
+    -- still there; after yes the folder with its video, NFO and two subtitles was in
+    -- the trash, its card was gone without the list being asked for again, and its
+    -- rows in files, associations, library_movies, runtime_audit and subtitle_audit
+    -- were gone. An episode marked wrong, from Review: the video and the three files
+    -- that carry its name went, the other copy of the episode kept its four, the mark
+    -- was settled as discarded. A file held in quarantine: gone from there and from
+    -- the held list. Two files not on disk, chosen by their ticks: out of the
+    -- database, and said not to be in the trash. Review said how many were in the
+    -- trash and their size.
+    -- NOT BUILT: throwing away a music file. The music desk takes one out to its
+    -- quarantine, as before.
+}
+
 rule DoorsDoNotCompileTheirStatements {
     ensures: each desk's session has PostgreSQL's JIT off, as the api's has
     -- Found 2027-01-01 while looking for why the page felt slow:
@@ -961,7 +1147,7 @@ rule PageIsOnlyItsModel {
     ensures: a reply to a list asked for before the list was asked for again is dropped
     ensures: test/ModelSpec.purs tries update's rules under node in the build, and a case that
              fails stops the build
-    -- 92 cases on 2027-01-01, compiled with purs 0.15.16 from
+    -- 130 cases on 2027-01-01, compiled with purs 0.15.16 from
     -- the 82 packages spago.lock names and no others.
 }
 

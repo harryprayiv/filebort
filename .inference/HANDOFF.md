@@ -1,6 +1,6 @@
 # filebort handoff
 
-Written 2026-12-27, last changed 13:37 on 2027-01-01. The spec is `.inference/filebort.allium`; its DIRECTION section holds the same decisions and plan as this file, and the two must be changed together. The music half has a spec of its own, `.inference/filebort-music.allium`, which is nixtune's catalog spec carried over.
+Written 2026-12-27, last changed 15:52 on 2027-01-01. The spec is `.inference/filebort.allium`; its DIRECTION section holds the same decisions and plan as this file, and the two must be changed together. The music half has a spec of its own, `.inference/filebort-music.allium`, which is nixtune's catalog spec carried over.
 
 ## What filebort is
 
@@ -886,6 +886,29 @@ Built. Rules SeriesBeforeTitle (`filebort.allium`) and NameIsRead (`filebort-des
 Tried here on GHC 9.4.7: no warnings in program or tests, 543 tests, 0 failures, ten of them new. The old and new programs side by side on PostgreSQL 16 with real video files under these names and a stand-in for TMDB giving its website's titles and dates: old, every title and year empty in `/v1/pending` and `/v1/file`, scores 40, 40, 30; new, every title and year given, scores 50, 50, 40. NOT TRIED: his build; TMDB's API itself (the workspace cannot reach it; its website was read instead); the page in a browser; blade.
 
 Seen and not changed: `Plan.movieHint` reads every NFO in a video's folder, so one stray movie NFO lying directly in the movie queue speaks for every loose video there. And a search TMDB answered with nothing, or a failure uniDork recorded, is kept for ever and not asked again.
+
+## 2027-01-01, 15:52: columns that hold several choices, whole lists, and throwing away
+
+Harry: he still could not select several items in a column (every spelling of Rap into Rap, anything with hip-hop in its name into Hip Hop); the music could not be filtered as in nixtune; a shift click on tracks selected the page's text; and junk files, samples that got renamed ("Blade runner is not 5 minutes long"), could only be marked wrong, with the desk then waiting for a name he never means to give. "Take influence from Nixtune." He said to start from his latest commit, `f001431`, and this does.
+
+Read first: nixtune's `Browse.purs`, `Browsing.purs` and `Library.purs` at `a13403e`. Its column is a selection and an anchor; a plain click replaces, ctrl or cmd toggles, shift takes a run; a choice in one column is that column's alone. The desk's column held one value or none, and a choice in one reset the columns to its right. The api already passed several values of one name; only the page could not say them. Rules written before code: `ColumnsHoldSeveralChoices`, `ColumnIsSearched`, `WholeListIsChosen`, `BatchSaysHowFarItIs`, `ChoosingSelectsNoText`, `FileIsThrownAway` (desk spec), `Trash` and `TooShortToBeTheMovie` (`filebort.allium`).
+
+- **Columns** (`Desk.Model`: `Sel`, `Pick`, `PickAlso`, `PickTo`, `PickShown`, `TypeCol`, `ClearCol`, `shownIn`, `colSaid`, `chosenRow`; `Desk.View.column`). Several choices, nixtune's clicks, a box at each value's left for a hand with no ctrl, a search box for each column, "Choose these N", a count and a clear in the head. CHANGED: a choice in a column no longer clears the columns to its right.
+- **One narrowing rule** (`Api.narrowingOf`, `narrows`): `/v1/values`, `/v1/query` and the desk's whole-list edit all use it. New in it: values of a tag and `without` of the same tag together are either.
+- **A whole list** (`Desk.askEditAll`, `readEditSets`, `maxEditAll` = 20,000; the page's `everything`, `EverySheet`, `WriteAll`). "All N" and ctrl with A choose the list by what narrows it; the desk finds the files. Asked first. Refused with nothing narrowing it.
+- **A batch in brief, and Stop** (`/v1/edits` with `brief 1`, `/v1/stop`).
+- **No text selected** by a shift click (stylesheet, and `noTextTaken`).
+- **Throw away** (`VideoDesk.discard`, `/v1/discard`, `/v1/discarded`, table `desk_discarded` in `Tables.discardedDdl`; the page's `AskDiscard`, `ThrowSheet`). To `.trash` inside the quarantine folder, out of the database. Buttons: a file's view, a wrong mark, a held file, a file waiting under Review, and the chosen cards of Movies and TV.
+- **`filebort trash [--empty] [--older-than=DAYS]`** (`Upkeep.trash`, `inTrash`): the one place a video is deleted.
+- **A file under a fifth of its movie's runtime is not matched by name** (`Resolve.tooShortFor`, `MovieTooShort`).
+
+Tried here: GHC 9.4.7, no warnings in program or tests, 553 examples, 0 failures; 130 Model cases with purs 0.15.16 from the locked packages. What was tried in a browser and against real files is under each rule in the specs. The scroll measures of the eighth pass were run again and still read 0.
+
+NOT TRIED: his build, his newer GHC, blade, a real phone or television.
+
+Not built: throwing away a music file; emptying the trash from the page (on purpose: the page never deletes); saying a copy's cut by hand, which the eighth pass named as next.
+
+Seen and not changed: the music desk has one worker, so a batch of thousands holds up the batches asked after it until it is done or stopped. And this file is in `.inference/`: the assistant's earlier deliveries named `~/git/filebort/HANDOFF.md`, which was wrong.
 
 ## Standing rules for whoever works on this next
 

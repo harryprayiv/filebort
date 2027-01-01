@@ -15,7 +15,7 @@ import Prelude
 
 import Control.Alt ((<|>))
 import Data.Array (elem, filter, find, index, length, null, range, slice)
-import Data.Int (floor)
+import Data.Int (floor, toNumber)
 import Data.Maybe (Maybe(..), fromMaybe, isJust, maybe)
 import Data.Number as Number
 import Data.Number.Format (fixed, toStringWith)
@@ -29,7 +29,7 @@ import Deku.Core (Nut)
 import Deku.DOM as D
 import Deku.Do as Deku
 import Deku.Hooks (useMemoized)
-import Desk.Model (Action(..), Caps, Choice(..), Col(..), Detail, FileInfo, Host(..), Known(..), MarkOn, MarkRow, Movie, Pane(..), Series, Sheet(..), State, Tab(..), Track, Val, Win, caps, initial, listKeys, marksOf, shared, stillsAt)
+import Desk.Model (Action(..), Caps, Choice(..), Col(..), Detail, FileInfo, Host(..), Known(..), MarkOn, MarkRow, Movie, Pane(..), Series, Sheet(..), State, Tab(..), Track, Win, caps, choiceOf, chosenCount, chosenRow, colSaid, heldIn, initial, listKeys, marksOf, selOf, shared, shownIn, stillsAt)
 import Effect (Effect)
 import Effect.Ref as Ref
 import Effect.Timer (setTimeout)
@@ -64,6 +64,16 @@ distinctOn :: (State -> Int) -> Event State -> Event State
 distinctOn key = filterMap identity <<< mapAccum go (-1)
   where
   go prev s = Tuple (key s) (if prev == key s then Nothing else Just s)
+
+-- | What the head of a column shows: its count, whether anything is
+-- | chosen in it, and how many values its box shows when it is typed in.
+headOf :: Col -> State -> { said :: String, chosen :: Boolean, shown :: Int, searched :: Boolean }
+headOf col s =
+  { said: colSaid col s
+  , chosen: not (null (selOf col s).picked)
+  , shown: length (shownIn col s)
+  , searched: String.trim (selOf col s).find /= ""
+  }
 
 reasonSaid :: String -> String
 reasonSaid = case _ of
@@ -153,6 +163,13 @@ app push focused states = Deku.do
   albumWinEv <- useMemoized (distinctBy _.wins.album state)
   rowsWinEv <- useMemoized (distinctBy (\s -> Tuple s.wins.rows s.rev.win) state)
   selEv <- useMemoized (distinctOn _.rev.sel state)
+  -- The boxes the columns are searched by, made again only when the
+  -- page itself empties one.
+  boxEv <- useMemoized (distinctOn _.rev.box state)
+  -- What the head of each column says, when it says something else.
+  genreHeadEv <- useMemoized (distinctBy (headOf Genre) state)
+  artistHeadEv <- useMemoized (distinctBy (headOf Artist) state)
+  albumHeadEv <- useMemoized (distinctBy (headOf Album) state)
   rowsEv <- useMemoized (distinctOn _.rev.rows state)
   pickEv <- useMemoized (distinctOn _.rev.pick state)
   panelEv <- useMemoized (distinctOn _.rev.panel state)
@@ -185,6 +202,19 @@ app push focused states = Deku.do
             push (Toggle key (KE.shiftKey k))
       ]
 
+    -- A click with shift takes a run of rows. The browser would also
+    -- take the text between as selected, so that is stopped where the
+    -- button goes down (ChoosingSelectsNoText). The click still comes.
+    noTextTaken :: Att
+    noTextTaken = on "mousedown" \e -> for_ (ME.fromEvent e) \m -> when (ME.shiftKey m) (WE.preventDefault e)
+
+    -- Ctrl or cmd with A, while a list has the focus, chooses all of it.
+    allByKey :: Att
+    allByKey = on "keydown" \e -> for_ (KE.fromEvent e) \k ->
+      when ((KE.ctrlKey k || KE.metaKey k) && (KE.key k == "a" || KE.key k == "A")) do
+        WE.preventDefault e
+        push ChooseAll
+
     -- A movie's card or an episode's row is opened, to be seen whole.
     opening :: String -> Array Att
     opening key =
@@ -208,7 +238,7 @@ app push focused states = Deku.do
     -- The class of a row, and its marks, follow the state without the
     -- row being drawn again.
     chosenClass :: State -> String -> String -> Att
-    chosenClass s cls key = atE "class" ((pure s <|> pickEv) <#> \x -> if key `elem` x.picked then cls <> " on" else cls)
+    chosenClass s cls key = atE "class" ((pure s <|> pickEv) <#> \x -> if x.everything || key `elem` x.picked then cls <> " on" else cls)
 
     badges :: State -> String -> Nut
     badges s key = (pure s <|> pickEv) <#~> \x -> badgesOf (marksOf x key)
@@ -283,6 +313,20 @@ app push focused states = Deku.do
       onWhat <- focusNow
       when (onWhat == OnNothing) (for_ (HTMLElement.fromElement el) HTMLElement.focus)
 
+    -- A column drawn anew with its first chosen row at the top of what
+    -- is seen. The rows are all one height, so the place is that row's
+    -- share of the list's height.
+    toRow :: Int -> Int -> Array Att
+    toRow row total =
+      if row <= 0 || total <= 0 then []
+      else
+        [ pure
+            ( attr D.Self \(el :: Element.Element) -> void $ setTimeout 0 do
+                full <- Element.scrollHeight el
+                Element.setScrollTop (full * toNumber (max 0 (row - 1)) / toNumber total) el
+            )
+        ]
+
     -- A list drawn anew at the place it was left (the way back from a
     -- show). It is scrolled there a moment after it is made, when it
     -- is in the page and has its height.
@@ -336,30 +380,89 @@ app push focused states = Deku.do
           )
       ]
 
-    column :: Col -> Pane -> String -> Event State -> Event State -> (State -> Choice) -> (State -> Array Val) -> (State -> Win) -> Nut
-    column col pane title resetEv movedEv choice values win =
+    -- One column (ColumnsHoldSeveralChoices, ColumnIsSearched). Its head
+    -- says how many values it holds and how many are chosen, and has
+    -- its clear; under it is the column's own box, which narrows what
+    -- the column shows; then the All row and the values.
+    --
+    -- A click on a value makes it the only choice. With ctrl or cmd,
+    -- or on the box at its left, it is added or taken out. With shift
+    -- every value shown from the last one clicked is taken.
+    column :: Col -> Pane -> String -> Event State -> Event State -> Event State -> (State -> Win) -> Nut
+    column col pane title resetEv movedEv headEv win =
       h "div" [ at "class" "col" ]
-        [ h "h2" [] [ text_ title ]
+        [ h "div" [ at "class" "colhead" ]
+            [ h "h2" [] [ text_ title ]
+            , h "span" [ at "class" "count" ] [ text (headEv <#> \s -> (headOf col s).said) ]
+            , h "button"
+                [ atE "class" (headEv <#> \s -> if (headOf col s).chosen || (headOf col s).searched then "colclear" else "colclear idle")
+                , at "type" "button"
+                , at "title" ("Back to every " <> String.toLower title <> ", and empty the box")
+                , on "click" \_ -> push (ClearCol col)
+                ]
+                [ text_ "\x2715" ]
+            ]
+        , h "div" [ at "class" "colfind" ]
+            [ boxEv <#~> \s0 ->
+                h "input"
+                  [ at "type" "search"
+                  , at "placeholder" ("Search " <> String.toLower title <> "s")
+                  , at "aria-label" ("Search the " <> String.toLower title <> " column")
+                  , at "value" (selOf col s0).find
+                  , on "input" (typing (TypeCol col))
+                  ]
+                  []
+            , h "button"
+                [ atE "class" (headEv <#> \s -> if (headOf col s).searched && (headOf col s).shown > 0 then "btn quiet these" else "btn quiet these off")
+                , at "type" "button"
+                , at "title" "Add every value shown to what is chosen"
+                , on "click" \_ -> push (PickShown col)
+                ]
+                [ text (headEv <#> \s -> "Choose these " <> show (headOf col s).shown) ]
+            ]
         , resetEv <#~> \s0 ->
-            h "div" [ at "class" "vlist vcol", at "tabindex" "-1", on "scroll" (scrolled pane) ]
+            h "div" ([ at "class" "vlist vcol", at "tabindex" "-1", on "scroll" (scrolled pane), noTextTaken ] <> toRow (chosenRow col s0) (length (shownIn col s0) + 1))
               [ (pure s0 <|> movedEv) <#~> \s ->
                   let
-                    held = values s
+                    held = shownIn col s
                   in
                     windowOf (length held + 1) (win s) \i ->
-                      if i == 0 then value s Any ("All (" <> show (length held) <> ")") ""
+                      if i == 0 then allRow s (length (heldIn col s))
                       else case index held (i - 1) of
                         Nothing -> blank
-                        Just v -> case v.value of
-                          Just word | word /= "" -> value s (Is word) word (show v.count)
-                          _ -> value s Without "(says nothing)" (show v.count)
+                        Just v -> value s v
               ]
         ]
       where
-      value s to label count =
+      allRow s count =
         h "button"
-          [ atE "class" ((pure s <|> selEv) <#> \x -> if choice x == to then "val on" else "val"), at "type" "button", on "click" \_ -> push (Pick col to) ]
-          [ h "span" [] [ text_ label ], h "small" [] [ text_ count ] ]
+          [ atE "class" ((pure s <|> selEv) <#> \x -> if null (selOf col x).picked then "val all on" else "val all"), at "type" "button", on "click" \_ -> push (Pick col Any) ]
+          [ h "span" [ at "class" "word" ] [ text_ ("All (" <> show count <> ")") ] ]
+      value s v =
+        let
+          to = choiceOf v
+          label = case to of
+            Is word -> word
+            _ -> "(says nothing)"
+        in
+          h "button"
+            [ atE "class" ((pure s <|> selEv) <#> \x -> if to `elem` (selOf col x).picked then "val on" else "val")
+            , at "type" "button"
+            , at "title" label
+            , on "click" \e -> case ME.fromEvent e of
+                Just m | ME.shiftKey m -> push (PickTo col to (ME.ctrlKey m || ME.metaKey m))
+                Just m | ME.ctrlKey m || ME.metaKey m -> push (PickAlso col to)
+                _ -> push (Pick col to)
+            ]
+            [ h "span"
+                [ at "class" "tick"
+                , at "title" "Add it to what is chosen, or take it out"
+                , on "click" \e -> WE.stopPropagation e *> push (PickAlso col to)
+                ]
+                []
+            , h "span" [ at "class" "word" ] [ text_ label ]
+            , h "small" [] [ text_ (show v.count) ]
+            ]
 
     sortHead :: State -> String -> String -> Nut
     sortHead s name label =
@@ -416,7 +519,7 @@ app push focused states = Deku.do
     -- stylesheet lays cards out in, so every group is as tall as the next.
     cardsOf :: forall a. (State -> Array a) -> (State -> a -> Nut) -> State -> Nut
     cardsOf held card s =
-      h "div" ([ at "class" "vlist vcards", at "tabindex" "-1", on "scroll" (scrolled RowsPane) ] <> startingAt s.resume)
+      h "div" ([ at "class" "vlist vcards", at "tabindex" "-1", on "scroll" (scrolled RowsPane), noTextTaken ] <> startingAt s.resume)
         [ (pure s <|> rowsWinEv) <#~> \x ->
             windowOf ((length (held x) + 11) / 12) x.wins.rows \g ->
               h "div" [ at "class" "cards" ] (map (card x) (slice (g * 12) (g * 12 + 12) (held x)))
@@ -431,7 +534,7 @@ app push focused states = Deku.do
               , h "span" [ at "class" "al" ] [ sortHead s "album" "Album" ], h "span" [ at "class" "yr" ] [ sortHead s "year" "Year" ], h "span" [ at "class" "ge" ] [ sortHead s "genre" "Genre" ]
               , h "span" [ at "class" "no" ] [ text_ "#" ], h "span" [ at "class" "kd" ] [ text_ "Kind" ], h "span" [ at "class" "ln" ] [ text_ "Length" ]
               ]
-          , h "div" [ at "class" "vlist vrows", at "tabindex" "-1", on "scroll" (scrolled RowsPane) ]
+          , h "div" [ at "class" "vlist vrows", at "tabindex" "-1", on "scroll" (scrolled RowsPane), noTextTaken, allByKey ]
               [ (pure s <|> rowsWinEv) <#~> \x ->
                   windowOf (length x.tracks) x.wins.rows \i -> maybe blank (trackRow x) (index x.tracks i)
               ]
@@ -477,7 +580,7 @@ app push focused states = Deku.do
         , h "input"
             [ at "type" "text"
             , at "value" (fromMaybe (fromMaybe "" (shared s field)) (lookup field s.typed))
-            , at "placeholder" (if isJust (shared s field) then "" else "they differ: left as they are")
+            , at "placeholder" (if s.everything then "type to set it in all " <> show s.trackTotal else if isJust (shared s field) then "" else "they differ: left as they are")
             , on "input" (typing (TypeField field))
             ]
             []
@@ -487,45 +590,51 @@ app push focused states = Deku.do
     batchSaid s = case s.batch of
       Nothing -> blank
       Just b ->
-        let
-          failures = filter (\e -> e.state == "failed") b.rows
-          moved = filter (\e -> e.movedTo /= "") b.rows
-          written = length (filter (\e -> e.state == "applied") b.rows)
-        in
-          h "div" [ at "class" "batch" ]
-            ( [ h "h3" [] [ text_ (if b.working then "Writing tags\x2026" else "Tags written") ]
-              , h "p" []
-                  [ text_
-                      ( show written <> " of " <> show (length b.rows) <> " changes written"
-                          <> (if null failures then "" else ", " <> show (length failures) <> " refused")
-                          <> ", in " <> show b.took <> " of " <> show b.asked <> " files"
-                          <> (if b.took < b.asked then " (the rest are not files the catalog has read)" else "")
-                          <> "."
-                      )
-                  ]
-              ]
-                <> (if null failures then [] else [ h "ul" [ at "class" "fails" ] (failures <#> \e -> h "li" [] [ text_ (nameOf e.path <> ": " <> e.error) ]) ])
-                <> (if null moved then [] else [ h "p" [] [ text_ (show (length moved) <> " changes moved a file to the place its new tags name.") ] ])
-                <> (if b.working then [] else [ h "p" [ at "class" "acts" ] [ button "btn" UndoBatch "Undo this", button "btn quiet" ForgetBatch "Done" ] ])
-            )
+        h "div" [ at "class" "batch" ]
+          ( [ h "h3" [] [ text_ (if b.working then "Writing tags\x2026" else "Tags written") ]
+            , h "p" []
+                [ text_
+                    ( show b.written <> " of " <> show b.changes <> " changes written"
+                        <> (if b.refused == 0 then "" else ", " <> show b.refused <> " refused")
+                        <> ", in " <> show b.files <> (if b.files == 1 then " file" else " files")
+                        <> (if b.took < b.asked then " (" <> show (b.asked - b.took) <> " of the " <> show b.asked <> " asked for are not files the catalog has read)" else "")
+                        <> "."
+                    )
+                ]
+            ]
+              <> (if null b.rows then [] else [ h "ul" [ at "class" "fails" ] (b.rows <#> \e -> h "li" [] [ text_ (nameOf e.path <> ": " <> e.error) ]) ])
+              <> (if b.refused > length b.rows then [ h "p" [ at "class" "hint" ] [ text_ ("The first " <> show (length b.rows) <> " refusals are shown.") ] ] else [])
+              <> (if b.moved == 0 then [] else [ h "p" [] [ text_ (show b.moved <> (if b.moved == 1 then " file" else " files") <> " moved to the place the new tags name.") ] ])
+              <> [ h "p" [ at "class" "acts" ] (if b.working then (if b.id > 0 then [ button "btn quiet" StopBatch "Stop" ] else []) else [ button "btn" UndoBatch "Undo this", button "btn quiet" ForgetBatch "Done" ]) ]
+          )
 
     side :: State -> Nut
     side s =
       if s.tab == ReviewTab then blank
       else
         h "div" [ at "class" "side" ]
-          ( [ h "h2" [] [ text_ (show count <> " chosen") ]
-            , h "p" [ at "class" "acts" ] [ button "btn quiet" ChooseAll "All shown", button "btn quiet" ChooseNone "None" ]
+          ( [ h "h2" [] [ text_ (if s.everything then "All " <> show count <> " chosen" else show count <> " chosen") ]
+            , h "p" [ at "class" "acts" ]
+                -- The button says how many the list holds, which is known
+                -- only when the list has come.
+                [ h "button" [ at "class" "btn quiet", at "type" "button", at "title" "Everything the list holds, in the page or not", on "click" \_ -> push ChooseAll ]
+                    [ text ((pure s <|> state) <#> \x -> if x.tab == MusicTab && x.trackTotal > 0 then "All " <> show x.trackTotal else "All") ]
+                , button "btn quiet" ChooseNone "None"
+                ]
             ]
               <>
-                ( if count == 0 then [ h "p" [ at "class" "hint" ] [ text_ "Choose rows with a click, a tap or Enter. Shift takes every row since the last." ] ]
+                ( if count == 0 then [ h "p" [ at "class" "hint" ] [ text_ (if s.tab == MusicTab then "Choose rows with a click, a tap or Enter. Shift takes every row since the last. All, or ctrl with A, takes everything the list holds, in the page or not." else "Choose with the tick on a card. Shift takes every one since the last.") ] ]
+                  else if s.everything then [ h "p" [ at "class" "hint" ] [ text_ "The whole list is chosen, by what narrows it. Its tags can be written. Favorites, wrong marks and labels are for rows chosen by hand." ] ]
                   else
                     [ h "p" [ at "class" "acts" ]
-                        [ button "btn" (Favorite true) "\x2605 Favorite"
-                        , button "btn quiet" (Favorite false) "Not a favorite"
-                        , button "btn warn" OpenWrong "\x2691 Wrong\x2026"
-                        , button "btn" OpenLabel "# Label\x2026"
-                        ]
+                        ( [ button "btn" (Favorite true) "\x2605 Favorite"
+                          , button "btn quiet" (Favorite false) "Not a favorite"
+                          , button "btn warn" OpenWrong "\x2691 Wrong\x2026"
+                          , button "btn" OpenLabel "# Label\x2026"
+                          ]
+                            -- Junk is thrown away from here, several at once.
+                            <> (if (s.tab == MoviesTab || s.tab == TvTab) && map _.quarantine (caps s.video) == Just true then [ button "btn warn" (AskDiscard (filter (_ `elem` listKeys s) s.picked)) "\x2716 Throw away\x2026" ] else [])
+                        )
                     ]
                 )
               <>
@@ -534,18 +643,18 @@ app push focused states = Deku.do
                       [ h "div" [ at "class" "tags" ]
                           ( [ h "h3" [] [ text_ "Tags" ] ]
                               <> map (tagBox s) (maybe [] _.fields (caps s.music))
-                              <> [ h "p" [ at "class" "acts" ] [ button "btn go" ApplyEdit ("Write to " <> show count <> (if count == 1 then " file" else " files")) ]
-                                 , h "p" [ at "class" "hint" ] [ text_ "Only the boxes you change are written. The file, the catalog and, where the new tags name another place, the file's name all follow." ]
+                              <> [ h "p" [ at "class" "acts" ] [ button "btn go" ApplyEdit ("Write to " <> (if s.everything then "all " else "") <> show count <> (if count == 1 then " file" else " files") <> (if s.everything then "\x2026" else "")) ]
+                                 , h "p" [ at "class" "hint" ] [ text_ (if s.everything then "Only the boxes you type in are written, and you are asked before anything is. An empty box sets nothing." else "Only the boxes you change are written. The file, the catalog and, where the new tags name another place, the file's name all follow.") ]
                                  ]
                           )
                       ]
                     MusicTab, Just false, _ -> [ h "p" [ at "class" "hint" ] [ text_ "This desk was started without kid3-cli, so it keeps marks and edits no tags." ] ]
                     _, _, _ -> []
                 )
-              <> (if count == 1 then [ h "p" [ at "class" "where" ] [ text_ (fromMaybe "" (find (_ `elem` s.picked) (listKeys s) >>= pathOf)) ] ] else [])
+              <> (if count == 1 && not s.everything then [ h "p" [ at "class" "where" ] [ text_ (fromMaybe "" (find (_ `elem` s.picked) (listKeys s) >>= pathOf)) ] ] else [])
           )
       where
-      count = length (filter (_ `elem` listKeys s) s.picked)
+      count = chosenCount s
       pathOf key = case s.tab of
         MusicTab -> Just key
         MoviesTab -> map _.path (find (\m -> m.id == key) s.movies)
@@ -572,6 +681,21 @@ app push focused states = Deku.do
           [ h "p" [] [ text_ (if null d.lines then "Nothing would move: the library no longer holds it." else "These are moved to the quarantine folder. Nothing is deleted, and each can be put back.") ]
           , h "ul" [ at "class" "going" ] (d.lines <#> \l -> h "li" [] [ text_ l ])
           , h "p" [ at "class" "acts" ] ((if null d.lines then [] else [ button "btn warn" TakeOut "Take out" ]) <> [ button "btn quiet" CloseSheet "Leave it" ])
+          ]
+      EverySheet e ->
+        modal ("Write to all " <> show e.files <> " files?")
+          [ h "p" [] [ text_ "Every file the list holds is changed, the ones not in the page too:" ]
+          , h "ul" [ at "class" "going" ] (e.by <#> \l -> h "li" [] [ text_ l ])
+          , h "p" [] [ text_ "In each of them:" ]
+          , h "ul" [ at "class" "going" ] (e.sets <#> \(Tuple field value) -> h "li" [] [ text_ (fieldSaid field <> " becomes \x201c" <> value <> "\x201d") ])
+          , h "p" [ at "class" "hint" ] [ text_ "The music desk writes them one file at a time after you say yes, and says how far it is. The batch can be undone when it is done." ]
+          , h "p" [ at "class" "acts" ] [ button "btn warn" WriteAll ("Write to all " <> show e.files), button "btn quiet" CloseSheet "Leave them" ]
+          ]
+      ThrowSheet t ->
+        modal (if length t.files == 1 then "Throw this away?" else "Throw these " <> show (length t.files) <> " away?")
+          [ h "p" [] [ text_ (if null t.lines then "The desk no longer knows them." else "Each goes to the trash with what carries its name, and is taken out of the database: its match, its marks and its place in the library. It is not deleted. On blade, sudo filebort trash --empty deletes what is in the trash.") ]
+          , h "ul" [ at "class" "going" ] (t.lines <#> \l -> h "li" [] [ text_ l ])
+          , h "p" [ at "class" "acts" ] ((if null t.lines then [] else [ button "btn warn" Discard "Throw away" ]) <> [ button "btn quiet" CloseSheet "Keep it" ])
           ]
       where
       reasons = case caps (if s.tab == MusicTab then s.music else s.video) of
@@ -788,6 +912,12 @@ app push focused states = Deku.do
                 [ button "btn" Again "Send it through the renamer again"
                 , h "span" [ at "class" "hint" ] [ text_ "It goes back to its queue as what it is. The next run names it by the formats in force, writes its NFO, takes its subtitles along and fetches what it lacks." ]
                 ]
+          , if map _.quarantine (caps s.video) /= Just true then blank
+            else
+              h "p" [ at "class" "acts" ]
+                [ button "btn warn" (AskDiscard [ d.id ]) "\x2716 Throw it away\x2026"
+                , h "span" [ at "class" "hint" ] [ text_ "For a sample or other junk. It goes to the trash and out of the database, and nothing waits on it any more." ]
+                ]
           ]
       where
       covered file l = isJust (find (\b -> b.lang == l && (b.kind == "inside" || b.kind == "beside")) file.subs)
@@ -816,6 +946,7 @@ app push focused states = Deku.do
                     ( (if host == MusicDesk then [ button "btn" (ShowSound m.subject) "Show it" ] else [])
                         <> [ button "btn" (Settle host m.id "fixed") "Fixed", button "btn quiet" (Settle host m.id "dismissed") "Not wrong" ]
                         <> (if map _.quarantine door == Just true then [ button "btn warn" (AskTakeOut host [ m.id ]) "Take out\x2026" ] else [])
+                        <> (if host == VideoDesk && map _.quarantine door == Just true then [ button "btn warn" (AskDiscard [ m.subject ]) "\x2716 Throw away\x2026" ] else [])
                     )
                 ]
           )
@@ -837,6 +968,7 @@ app push focused states = Deku.do
                                 h "p" [ at "class" "acts" ]
                                   ( (p.offers <#> \o -> button "btn" (Assign p.id o.tmdb) (o.title <> (if o.year == "" then "" else " (" <> o.year <> ")") <> " \x00b7 " <> o.score))
                                       <> [ button "btn go" (OpenFile p.id) "Look and identify\x2026" ]
+                                      <> (if door.quarantine then [ button "btn warn" (AskDiscard [ p.id ]) "\x2716 Throw away\x2026" ] else [])
                                   )
                               else h "p" [ at "class" "hint" ] [ text_ "This desk has no TMDB key, so a movie is not assigned here." ]
                             ]
@@ -854,7 +986,7 @@ app push focused states = Deku.do
                                 , if w.hint == "" then blank
                                   else h "span" [ at "class" "badge label", at "title" "The show said for this file. The renamer looks for no other. It still needs a season and episode." ] [ text_ ("show: " <> (if w.hintName == "" then "TMDB " <> w.hint else w.hintName)) ]
                                 ]
-                            , h "p" [ at "class" "acts" ] [ button (if door.assign then "btn go" else "btn") (OpenFile w.id) "Look and identify\x2026" ]
+                            , h "p" [ at "class" "acts" ] ([ button (if door.assign then "btn go" else "btn") (OpenFile w.id) "Look and identify\x2026" ] <> (if door.quarantine then [ button "btn warn" (AskDiscard [ w.id ]) "\x2716 Throw away\x2026" ] else []))
                             ]
                       )
                 , h "h2" [] [ text_ "Marked wrong: movies and TV" ]
@@ -869,6 +1001,13 @@ app push focused states = Deku.do
             <> [ h "h2" [] [ text_ "Held out of the library" ]
                , if null s.heldMusic && null s.heldVideo then h "p" [ at "class" "hint" ] [ text_ "Nothing." ]
                  else h "ul" [ at "class" "marks" ] (map (heldRow MusicDesk) s.heldMusic <> map (heldRow VideoDesk) s.heldVideo)
+               , h "h2" [] [ text_ "Thrown away" ]
+               , h "p" [ at "class" "hint" ]
+                   [ text_
+                       ( if s.trashFiles == 0 then "The trash is empty."
+                         else show s.trashFiles <> (if s.trashFiles == 1 then " file is" else " files are") <> " in the trash" <> (if sizeSaid s.trashBytes == "" then "" else ", " <> sizeSaid s.trashBytes <> " together") <> ". Nothing here deletes them: on blade, sudo filebort trash lists them and sudo filebort trash --empty deletes them."
+                       )
+                   ]
                ]
         )
       where
@@ -878,6 +1017,7 @@ app push focused states = Deku.do
           , h "p" [ at "class" "acts" ]
               ( (if host == VideoDesk && x.state == "held" && x.file /= "" then [ button "btn go" (OpenFile x.file) "Look and identify\x2026" ] else [])
                   <> (if x.state == "held" || x.state == "failed" then [ button "btn" (PutBack host x.id) "Put back" ] else [])
+                  <> (if host == VideoDesk && x.state == "held" && x.file /= "" then [ button "btn warn" (AskDiscard [ x.file ]) "\x2716 Throw away\x2026" ] else [])
               )
           ]
 
@@ -893,9 +1033,9 @@ app push focused states = Deku.do
     , navEv <#~> \s -> h "div" [ at "class" "under" ] [ away "The music desk" s.music, away "The movie and TV desk" s.video, filters s ]
     , h "div" [ atE "class" (navEv <#> \s -> if s.tab == MusicTab then "cols" else "cols off") ]
         [ h "div" [ at "class" "three" ]
-            [ column Genre GenrePane "Genre" genreEv genreWinEv _.genre _.genres _.wins.genre
-            , column Artist ArtistPane "Artist" artistEv artistWinEv _.artist _.artists _.wins.artist
-            , column Album AlbumPane "Album" albumEv albumWinEv _.album _.albums _.wins.album
+            [ column Genre GenrePane "Genre" genreEv genreWinEv genreHeadEv _.wins.genre
+            , column Artist ArtistPane "Artist" artistEv artistWinEv artistHeadEv _.wins.artist
+            , column Album AlbumPane "Album" albumEv albumWinEv albumHeadEv _.wins.album
             ]
         ]
     , h "main" [ atE "class" (navEv <#> \s -> if s.tab == ReviewTab then "work off" else "work") ]

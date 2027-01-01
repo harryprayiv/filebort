@@ -1,7 +1,7 @@
 module ApiSpec (spec) where
 
 import Data.ByteString.Char8 qualified as B
-import Nixtune.Catalog.Api (Problem (..), Query (..), Request (..), keepFor, maxBody, maxPage, parseHead, queryKey, readQuery, respond, resultStatement, sortKeys, suspectStatement, windowStatement)
+import Nixtune.Catalog.Api (Problem (..), Query (..), Request (..), keepFor, maxBody, maxPage, narrowingOf, narrows, parseHead, queryKey, readQuery, respond, resultStatement, sortKeys, suspectStatement, valuesStatement, windowStatement)
 import Nixtune.Catalog.Api (albumWait, albumsWaitedFor, alikeStatement, doubtsStatement, clearerBy, extrasStatement, pairsWhere, widerBy, sameLength, sameLoudness, unplacedStatement, waitingStatement, wantStatement)
 import Nixtune.Catalog.Settings (Command (..), Settings (..), parse)
 import Test.Hspec (Spec, describe, it, shouldBe, shouldSatisfy)
@@ -141,6 +141,24 @@ spec = describe "Api" $ do
       , "artist\tMiles Davis\nsort\tyear\nbpm_to\t120\n"
       ]
       `shouldBe` replicate 8 False
+
+  -- filebort-desk.allium, ColumnsHoldSeveralChoices and WholeListIsChosen
+  it "narrows by any of several values of a tag, and by the files that say nothing beside them" $ do
+    narrowingOf (readQuery "") `shouldBe` ""
+    narrowingOf (readQuery "genre\tRap\ngenre\trap\n") `shouldBe` " and t.genre in (select value from wanted_of where kind = 'genre')"
+    narrowingOf (readQuery "without\tgenre\n") `shouldBe` " and coalesce(t.genre, '') = ''"
+    narrowingOf (readQuery "genre\tRap\nwithout\tgenre\n") `shouldBe` " and (t.genre in (select value from wanted_of where kind = 'genre') or coalesce(t.genre, '') = '')"
+    narrowingOf (readQuery "album\tKind of Blue\nwithout\tartist\n")
+      `shouldBe` " and coalesce(coalesce(nullif(t.album_artist, ''), t.artist), '') = '' and t.album in (select value from wanted_of where kind = 'album')"
+    narrowingOf (readQuery "audio\tabc\n") `shouldBe` " and t.audio_id in (select value from wanted_of where kind = 'audio')"
+  it "lists a column, works a result out and edits a whole list by one rule" $ do
+    let q = readQuery "genre\tRap\nwithout\tgenre\nartist\tMF DOOM\nq\tkuffs\n"
+    valuesStatement "nullif(t.album, '')" q `shouldSatisfy` B.isInfixOf (narrowingOf q)
+    resultStatement "result" 1 q `shouldSatisfy` B.isInfixOf (narrowingOf q)
+    -- a value a client sent is never in the statement
+    narrowingOf q `shouldSatisfy` (not . B.isInfixOf "DOOM")
+  it "knows whether anything narrows a list" $
+    map (narrows . readQuery) [ "", "sort\ttitle\nlimit\t9\n", "genre\tRap\n", "without\talbum\n", "q\tx\n", "audio\tabc\n" ] `shouldBe` [ False, False, True, True, True, True ]
 
   it "works a result out with a condition only for what the request named" $ do
     let plain = resultStatement "result" 7 (readQuery "")

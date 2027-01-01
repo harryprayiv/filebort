@@ -131,6 +131,27 @@
 --   POST /v1/restore      Put one back: `id` and its number in
 --                         /v1/quarantined.
 --
+--   POST /v1/discard      Throw files away. `file` and a file's id, once
+--                         for each, at most 200; `dry 1` to be told what
+--                         would go and move nothing. What goes is the
+--                         file with what carries its name, or the folder
+--                         whole for a movie alone in a folder of its own
+--                         (`discard`). It is moved into `.trash` inside
+--                         the quarantine folder, under the day's date
+--                         and a folder named by the file's number,
+--                         and the file is taken out of the database:
+--                         its row, its matches and offers, its folder's
+--                         row in the library's index, and its place
+--                         among the held; its open marks are settled as
+--                         discarded. The reply is a line for each: the
+--                         id, movie or episode, where it was, where it
+--                         is or would be, and why not when it stayed.
+--                         Nothing is deleted: `filebort trash --empty`
+--                         does that.
+--
+--   POST /v1/discarded    One line: how many thrown-away files are in
+--                         the trash and their bytes together.
+--
 --   POST /v1/quarantined  What is out: the number, the mark's, the
 --                         file's id, where it was, where it is held,
 --                         the state (held, restored, failed), why it
@@ -162,6 +183,7 @@ module Filebort.VideoDesk
   , schema
   , sortOf
   , sidecars
+  , trashOf
   , posterNames
   , heldPath
   ) where
@@ -185,6 +207,7 @@ import Filebort.Art qualified as Art
 import Filebort.Fetch (Net)
 import Filebort.Naming (basenameNoExt)
 import Filebort.Release (readName)
+import Filebort.Tables (discardedDdl)
 import Filebort.Stages (Config, Match (..), acrossMounts, again, assignEpisode, assignShow, matchOf, sayMovie, sidecars)
 import Filebort.SubAudit (asideSubtitle, fetchFile, nameSubtitle, subtitlesOf)
 import Filebort.VideoFacts (Probed (..), probedFromJson)
@@ -198,6 +221,7 @@ import Nixtune.Catalog.Marks qualified as Marks
 import Nixtune.Catalog.Psql (Db, copyIn, exec, rows)
 import Nixtune.Catalog.Psql qualified as Psql
 import Nixtune.Catalog.Shelve (tryIO)
+import Data.Time.Clock (getCurrentTime, utctDay)
 import System.Directory (createDirectoryIfMissing, doesFileExist, doesPathExist, getFileSize, listDirectory, renamePath)
 import System.IO (hPutStrLn, stderr)
 
@@ -246,7 +270,13 @@ schema =
     \ error text,\
     \ at timestamptz not null default now(),\
     \ done_at timestamptz)"
+  , discardedDdl
   ]
+
+-- | The trash: a folder inside the quarantine folder, so it is on the
+-- library's file system and the desk may write there.
+trashOf :: FilePath -> FilePath
+trashOf quarantine = quarantine <> "/.trash"
 
 prepare :: Db -> IO ()
 prepare db = do
@@ -259,6 +289,11 @@ prepare db = do
   -- still say the library. Once put right, this finds nothing.
   exec db "update files f set original_path = q.held_at || substring(f.original_path from length(q.was) + 1) from desk_quarantined q where q.state = 'held' and f.stage = 'quarantined' and (f.original_path = q.was or left(f.original_path, length(q.was) + 1) = q.was || '/')"
   Marks.prepare db
+  -- `discarded`: what an open mark is settled as when its file is
+  -- thrown away. The table is Marks', made before that word was known.
+  exec db "alter table marks drop constraint if exists marks_settled_how_check"
+  exec db "alter table marks add constraint marks_settled_how_check check (settled_how in ('fixed', 'dismissed', 'quarantined', 'restored', 'discarded'))"
+  exec db "create temporary table if not exists vdesk_gone (file_id bigint, crc32 text, name text, kind text, was text, now_at text, trash_root text, bytes bigint, folder text, whole boolean, error text)"
   exec db "create temporary table if not exists vdesk_ask (word text, kind text, n bigint)"
   exec db "create temporary table if not exists vdesk_put (mark bigint, file_id bigint, was text, held_at text, companions text, was_stage text, error text)"
 
@@ -515,6 +550,11 @@ route v held stills r body = case (target r, method r) of
         (Nothing, _) -> refuse "this desk has no quarantine folder (FILEBORT_PATH_QUARANTINE), so it takes nothing out"
         (_, []) -> refuse "say which: a line of mark and an open wrong mark's number"
         (Just q, ids) -> answering tsv (takeOut v q (word "dry" == "1") (take Marks.maxSubjects ids))
+    | t == "/v1/discard" -> case (vQuarantine v, numbers "file") of
+        (Nothing, _) -> refuse "this desk has no quarantine folder (FILEBORT_PATH_QUARANTINE), and the trash is inside it, so nothing is thrown away"
+        (_, []) -> refuse "say which: a line of file for each file"
+        (Just q, files) -> answering tsv (discard v q (word "dry" == "1") (take 200 files))
+    | t == "/v1/discarded" -> answering tsv (`rows` "select count(*), coalesce(sum(bytes), 0) from desk_discarded where now_at <> ''")
     | t == "/v1/restore" -> case numbers "id" of
         [] -> refuse "say which: a line of id and a number from /v1/quarantined"
         ids -> answering tsv (putBack ids)
@@ -552,7 +592,7 @@ route v held stills r body = case (target r, method r) of
     number name fallback = case numbers name of
       (n : _) -> n
       [] -> fallback
-    known = [ "/v1/sub-name", "/v1/sub-out", "/v1/sub-fetch", "/v1/art-offers", "/v1/art-set", "/v1/again", "/v1/assign-episode", "/v1/assign-show", "/v1/pending-episodes", "/v1/search", "/v1/season", "/v1/file", "/v1/desk", "/v1/mark", "/v1/unmark", "/v1/settle", "/v1/marks", "/v1/marked", "/v1/movies", "/v1/shows", "/v1/episodes", "/v1/pending", "/v1/assign", "/v1/quarantine", "/v1/restore", "/v1/quarantined" ]
+    known = [ "/v1/discard", "/v1/discarded", "/v1/sub-name", "/v1/sub-out", "/v1/sub-fetch", "/v1/art-offers", "/v1/art-set", "/v1/again", "/v1/assign-episode", "/v1/assign-show", "/v1/pending-episodes", "/v1/search", "/v1/season", "/v1/file", "/v1/desk", "/v1/mark", "/v1/unmark", "/v1/settle", "/v1/marks", "/v1/marked", "/v1/movies", "/v1/shows", "/v1/episodes", "/v1/pending", "/v1/assign", "/v1/quarantine", "/v1/restore", "/v1/quarantined" ]
     refuse why = pure (plain 400 (B.pack why <> "\n"))
     answering shape work = either (\why -> plain 503 (B.pack why <> "\n")) shape <$> withDb v held work
     ask :: Db -> ByteString -> ByteString -> Int -> IO ()
@@ -722,6 +762,88 @@ leftBehind v held file stage old = do
         else do
           names <- either (const []) id <$> tryIO (listDirectory folder)
           mapM_ (\name -> carry (folder <> "/" <> name)) (sidecars (nameOf old) names)
+
+-- | Throw files away (filebort-desk.allium, FileIsThrownAway). Each
+-- goes to the trash with what carries its name, or with its folder
+-- when it is a movie alone in a folder of its own: directly under the
+-- library or the buffer, or a folder that was taken out whole. Then it
+-- is taken out of the database. A file that is not on disk any more is
+-- taken out of the database all the same. Nothing is deleted.
+discard :: VideoDesk -> FilePath -> Bool -> [Int] -> Db -> IO [[Maybe ByteString]]
+discard v quarantine dry ids db = do
+  day <- show . utctDay <$> getCurrentTime
+  let trash = trashOf quarantine
+      under = trash <> "/" <> day
+  exec db "truncate mark_in"
+  copyIn db "mark_in (id)" [ [ Just (B.pack (show n)) ] | n <- ids ]
+  named <- rows db "select f.file_id, f.original_path, f.media_kind, f.stage, coalesce(f.crc32, ''), coalesce(f.size_bytes, 0), f.original_name from files f where f.file_id in (select id from mark_in where id is not null) order by f.file_id"
+  done <- forM named $ \case
+    [ Just file, Just pathB, Just kind, Just _stage, Just crc, Just bytes, nameB ] -> do
+      let path = untext pathB
+          folder = parentOf path
+      exec db "truncate vdesk_ask"
+      copyIn db "vdesk_ask (word, kind, n)" [ [ Just (text folder), Just "", Just "0" ] ]
+      sharing <- rows db "select count(*) from files f, vdesk_ask o where f.stage <> 'missing' and left(f.original_path, length(o.word) + 1) = o.word || '/'"
+      heldWhole <- rows db "select count(*) from desk_quarantined q, vdesk_ask o where q.state = 'held' and q.held_at = o.word"
+      let alone = sharing == [ [ Just "1" ] ]
+          own = parentOf folder `elem` filter (not . null) [ vMovies v, vBuffer v ] || heldWhole /= [ [ Just "0" ] ]
+          whole = kind == "movie" && not (null folder) && alone && own
+          was = if whole then folder else path
+      there <- doesPathExist was
+      beside <- if whole || not there then pure [] else either (const []) (sidecars (nameOf path)) <$> tryIO (listDirectory folder)
+      -- Each thing thrown away has a folder of its own in the day's
+      -- folder, named by the file's number, so what went with it lies
+      -- with it and is deleted with it.
+      holder <- if there then free under (B.unpack file) else pure ""
+      let to = if there then holder <> "/" <> nameOf was else ""
+      result <-
+        if dry || not there
+          then pure (Right ())
+          else moving was to beside
+      pure
+        [ Just file, Just crc, Just (fromMaybe "" nameB), Just kind, Just (text was), Just (text to), Just (text holder), Just (text trash), Just bytes, Just (text folder), Just (if whole then "t" else "f")
+        , either (Just . text) (const Nothing) result
+        ]
+    _ -> pure []
+  unless dry $ do
+    exec db "truncate vdesk_gone"
+    copyIn db "vdesk_gone (file_id, crc32, name, kind, was, now_at, trash_root, bytes, folder, whole, error)" [ [ file, crc, name, kind, was, holder, root, bytes, folder, whole, why ] | [ file, crc, name, kind, was, _, holder, root, bytes, folder, whole, why ] <- done ]
+    exec db "begin"
+    exec db "insert into desk_discarded (file_id, crc32, name, kind, was, now_at, trash_root, bytes) select file_id, crc32, name, kind, was, now_at, trash_root, bytes from vdesk_gone where error is null"
+    -- The library's index knows a movie by its folder. A folder that
+    -- went whole, and one that has lost the video it was known by, is
+    -- taken out of it, and with it the versions and the audit that
+    -- hang on it.
+    exec db "delete from runtime_audit r using library_movies lm, vdesk_gone g where g.error is null and r.folder_checksum = lm.folder_checksum and lm.folder_path = g.folder and (g.whole or lm.crc32 = g.crc32)"
+    exec db "delete from library_movies lm using vdesk_gone g where g.error is null and lm.folder_path = g.folder and (g.whole or lm.crc32 = g.crc32)"
+    exec db "update marks set settled_at = now(), settled_how = 'discarded' where settled_at is null and subject in (select file_id::text from vdesk_gone where error is null)"
+    exec db "delete from desk_quarantined q using vdesk_gone g where g.error is null and q.file_id = g.file_id"
+    -- Its matches, the offers for it and its subtitle audit go with
+    -- the row (on delete cascade).
+    exec db "delete from files f using vdesk_gone g where g.error is null and f.file_id = g.file_id"
+    exec db "commit"
+  pure [ [ file, kind, was, if to == Just "" then Just "it is not on disk any more; only the database forgets it" else to, why ] | [ file, _, _, kind, was, to, _, _, _, _, _, why ] <- done ]
+  where
+    -- A name in the day's folder of the trash that nothing has: the
+    -- file's number, or with another number after it.
+    free :: FilePath -> FilePath -> IO FilePath
+    free dir name = go (1 :: Int)
+      where
+        go n = do
+          let candidate = dir <> "/" <> (if n == 1 then name else name <> " " <> show n)
+          taken <- doesPathExist candidate
+          if taken && n < 1000 then go (n + 1) else pure candidate
+    moving was to beside = do
+      r <- tryIO (createDirectoryIfMissing True (parentOf to) >> renamePath was to)
+      case r of
+        Left why
+          | acrossMounts why -> pure (Left "the quarantine folder is on another file system than this file, and the trash is inside it. Nothing was moved")
+          | otherwise -> pure (Left why)
+        Right () -> do
+          forM_ beside $ \name -> do
+            moved <- tryIO (renamePath (parentOf was <> "/" <> name) (parentOf to <> "/" <> name))
+            either (\why -> say ("desk: left behind: " <> parentOf was <> "/" <> name <> ": " <> why)) pure moved
+          pure (Right ())
 
 -- | Take out what the marks named. The reply is a line for each: the
 -- mark, the file's id, where it was, where it is held or would be, and

@@ -21,6 +21,7 @@ module Filebort.Database
   , hasSchema
   , freshProbe
   , upsertMovieFile
+  , rehintMovie
   , upsertEpisodeFile
   , upsertProbeCache
   , MovieRow (..)
@@ -38,6 +39,7 @@ module Filebort.Database
   , unresolvedEpisodes
   , recordEpisodeMatch
   , cached
+  , cachedWith
   , Renamable (..)
   , renamableMovies
   , priorTarget
@@ -167,6 +169,18 @@ upsertMovieFile (Store db) path name (title, year, tmdb) stage p =
     "INSERT INTO files (crc32, size_bytes, original_path, original_name, source_name, duration_sec, video_codec, width, height, bit_depth, probe_json, hint_title, hint_year, hint_tmdb_id, stage) SELECT c1, c2::bigint, c3, c4, c4, c5::double precision, c6, c7::integer, c8::integer, c9::integer, c10, c11, c12::integer, c13::integer, c14 FROM _in ON CONFLICT (crc32, size_bytes) DO UPDATE SET "
       <> common
       <> ", hint_tmdb_id = COALESCE(EXCLUDED.hint_tmdb_id, files.hint_tmdb_id), stage = EXCLUDED.stage, probed_at = NOW()"
+
+-- | A waiting movie file with no match is given the hint its NFOs give
+-- now, which may be none. Whether anything was changed. A file that
+-- has a match, or has left this stage, is not touched.
+rehintMovie :: Store -> FilePath -> Text -> (Maybe Text, Maybe Int, Maybe Int) -> IO Bool
+rehintMovie (Store db) path stage (title, year, tmdb) = do
+  differing <- ask db [ s path, t stage, title >>= t, year >>= n, tmdb >>= n ] ("SELECT f.file_id FROM files f, _in WHERE " <> which <> " AND (f.hint_title, f.hint_year, f.hint_tmdb_id) IS DISTINCT FROM (c3, c4::integer, c5::integer)")
+  if null differing
+    then pure False
+    else True <$ Psql.exec db ("UPDATE files f SET hint_title = c3, hint_year = c4::integer, hint_tmdb_id = c5::integer FROM _in WHERE " <> which)
+  where
+    which = "f.original_path = c1 AND f.stage = c2 AND f.media_kind = 'movie' AND NOT EXISTS (SELECT 1 FROM associations a WHERE a.file_id = f.file_id)"
 
 -- | uniDork: Tv.Stage.upsertFileSql. The hints are the title, the
 -- year, the show's TMDB id, an IMDB id, the season and the episode.
@@ -321,17 +335,24 @@ one rs = case rs of
 -- uniDork: Tmdb.cachedSearchWith, cachedDetailsWith,
 -- Tv.Tmdb.cachedSearchWith, cachedShowDetailsWith, cachedSeasonWith,
 -- and the lookupShowByImdbDb of Tv.Resolve.resolveShowPick.
+--
+-- A kept search is believed for as long as `runKeep` says, and
+-- `cachedWith` takes another measure (.inference/filebort.allium,
+-- SearchIsAskedAgain).
 cached :: Store -> Raw -> Raw
-cached (Store db) raw =
+cached = cachedWith runKeep
+
+cachedWith :: Keep -> Store -> Raw -> Raw
+cachedWith life (Store db) raw =
   Raw
-    { rSearchMovie = \title year -> searching title (ask db [ t title, n year ] "SELECT payload FROM tmdb_search_cache, _in WHERE search_title = c1 AND search_year = c2::integer") (rSearchMovie raw title year) $ \body ->
+    { rSearchMovie = \title year -> searching title (ask db [ t title, n year ] ("SELECT payload, " <> age <> " FROM tmdb_search_cache, _in WHERE search_title = c1 AND search_year = c2::integer")) (rSearchMovie raw title year) $ \body ->
         run db [ t title, n year, Just body ] "INSERT INTO tmdb_search_cache (search_title, search_year, payload) SELECT c1, c2::integer, c3 FROM _in ON CONFLICT (search_title, search_year) DO UPDATE SET payload = EXCLUDED.payload, fetched_at = NOW()"
     , rMovie = \ident -> through (ask db [ n ident ] "SELECT details_json FROM movies, _in WHERE tmdb_id = c1::integer") (rMovie raw ident) $ \body ->
         forM_ (detailsFrom body) $ \d ->
           run db [ n ident, dImdb d >>= t, t (dTitle d), t (dOriginalTitle d), t (dOriginalLanguage d), releaseYear (dReleaseDate d) >>= n, (if dRuntime d == 0 then Nothing else n (dRuntime d)), t (dOverview d), t (dTagline d), t (dMpaa d), n (dVoteAverage d), n (dVoteCount d), dCollection d >>= t, Just body ] $
             "INSERT INTO movies (tmdb_id, imdb_id, tvdb_id, title, original_title, original_language, year, runtime_min, overview, tagline, mpaa, vote_average, vote_count, collection, details_json) SELECT c1::integer, c2, NULL, c3, c4, c5, c6::integer, c7::integer, c8, c9, c10, c11::double precision, c12::integer, c13, c14 FROM _in "
               <> "ON CONFLICT (tmdb_id) DO UPDATE SET imdb_id = EXCLUDED.imdb_id, tvdb_id = EXCLUDED.tvdb_id, title = EXCLUDED.title, original_title = EXCLUDED.original_title, original_language = EXCLUDED.original_language, year = EXCLUDED.year, runtime_min = EXCLUDED.runtime_min, overview = EXCLUDED.overview, tagline = EXCLUDED.tagline, mpaa = EXCLUDED.mpaa, vote_average = EXCLUDED.vote_average, vote_count = EXCLUDED.vote_count, collection = EXCLUDED.collection, details_json = EXCLUDED.details_json, fetched_at = NOW()"
-    , rSearchShow = \title -> searching title (ask db [ t title ] "SELECT payload FROM tmdb_tv_search_cache, _in WHERE search_title = c1 AND search_year = -1") (rSearchShow raw title) $ \body ->
+    , rSearchShow = \title -> searching title (ask db [ t title ] ("SELECT payload, " <> age <> " FROM tmdb_tv_search_cache, _in WHERE search_title = c1 AND search_year = -1")) (rSearchShow raw title) $ \body ->
         run db [ t title, Just body ] "INSERT INTO tmdb_tv_search_cache (search_title, search_year, payload) SELECT c1, -1, c2 FROM _in ON CONFLICT (search_title, search_year) DO UPDATE SET payload = EXCLUDED.payload, fetched_at = NOW()"
     , rShow = \ident -> through (ask db [ n ident ] "SELECT details_json FROM shows, _in WHERE tmdb_show_id = c1::integer") (rShow raw ident) $ \body ->
         forM_ (showDetailsFrom body) $ \d ->
@@ -361,22 +382,31 @@ cached (Store db) raw =
           got <- fetch
           forM_ got keep
           pure got
+    -- How long ago a row was kept, in seconds.
+    age = "floor(extract(epoch FROM now() - fetched_at))::bigint"
     -- A search. What is kept is uniDork's envelope (Tmdb.envelope),
-    -- so each program reads what the other kept. A row that holds an
-    -- answer is the answer; one that holds uniDork's record of a
-    -- failure is that failure, and TMDB is not asked again, as in
-    -- uniDork; anything else is asked for again and kept over. Only an
-    -- answer that has results in it is kept, as uniDork keeps only
-    -- what it could read.
-    searching key look fetch keep = do
-      before <- one <$> look
-      case (before, keptSearch <$> before) of
-        (Just body, Just KeptAnswer) -> pure (Right body)
-        (_, Just (KeptFailure why)) -> pure (Left (T.unpack why))
+    -- so each program reads what the other kept. A row young enough
+    -- (Tmdb.askAgain) that holds an answer is the answer, and one that
+    -- holds uniDork's record of a failure is that failure. Anything
+    -- else is asked for again and kept over, with the time. Only an
+    -- answer results can be read from is kept, as uniDork keeps only
+    -- what it could read. If TMDB cannot be asked, an answer that is
+    -- kept is still the answer, however old.
+    searching key look fetch store = do
+      before <- look
+      let kept = case before of
+            [ Just body, seconds ] : _ -> Just (body, maybe 0 (maybe 0 fst . B.readInteger) seconds)
+            _ -> Nothing
+      case kept of
+        Just (body, seconds) | not (askAgain life seconds body) -> pure $ case keptSearch body of
+          KeptFailure why -> Left (T.unpack why)
+          _ -> Right body
         _ -> do
           got <- fetch
-          forM_ got (\body -> forM_ (candidatesFrom body) (\_ -> keep (envelope key body)))
-          pure got
+          case (got, kept) of
+            (Right body, _) -> Right body <$ forM_ (candidatesFrom body) (\_ -> store (envelope key body))
+            (Left _, Just (body, _)) | keptSearch body == KeptAnswer -> pure (Right body)
+            (Left why, _) -> pure (Left why)
 
 data Renamable = Renamable
   { rnFile :: !Int

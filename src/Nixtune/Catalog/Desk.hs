@@ -29,12 +29,33 @@
 --                         how many it was asked for. The work is done
 --                         after the reply (THE WORK, below).
 --
+--   POST /v1/edit         with a line `all 1`: the same change in every
+--                         file of a list. In place of `file` lines the
+--                         body has what narrows the list, as the api's
+--                         /v1/query takes it (`genre`, `artist`,
+--                         `album`, `without`, `q`, `audio`), and the
+--                         files are the ones that rule passes
+--                         (Api.narrowingOf). 400 when nothing narrows
+--                         it, when it holds no file, and when it holds
+--                         more than `maxEditAll`.
+--
+--   POST /v1/edits        with a line `brief 1`: one line, the word
+--                         `sum` and five numbers (changes asked,
+--                         written, refused; files; files moved), then
+--                         the refused changes, at most 200 of them.
+--
 --   POST /v1/edits        How a batch is getting on. `batch` and its
 --                         number. A line for each file and field: the
 --                         path, the field, the value asked, what the
 --                         file said before, the state (asked, applied,
 --                         failed), why it failed, and where the file is
 --                         now if its new tags named another place.
+--
+--   POST /v1/stop         Stop a batch. `batch` and its number. Every
+--                         change of it still waiting is marked failed,
+--                         as stopped, and is not written. What was
+--                         written stays, and /v1/undo puts it back. The
+--                         reply is the batch in brief.
 --
 --   POST /v1/undo         Put a batch back. `batch` and its number. A
 --                         new batch that asks, for everything the old
@@ -96,6 +117,8 @@ module Nixtune.Catalog.Desk
   , schema
   , EditAsk (..)
   , readEditAsk
+  , readEditSets
+  , maxEditAll
   , quarantineOf
   , latest
   ) where
@@ -109,7 +132,7 @@ import Data.ByteString.Char8 qualified as B
 import Data.Map.Strict qualified as M
 import Data.Maybe (fromMaybe, isJust)
 import Data.Text qualified as T
-import Nixtune.Catalog.Api (Request (..), bodyLines, plain, serveOn, tsv)
+import Nixtune.Catalog.Api (Query, Request (..), bodyLines, named, narrowingOf, narrows, plain, readQuery, serveOn, tsv)
 import Nixtune.Catalog.Catalog (Outcome (..), gotTables, shelveLock, store, taggedFiles, text, untext)
 import Nixtune.Catalog.Marks qualified as Marks
 import Nixtune.Catalog.Probe (Facts (audioId), Tools (..), leadingNumber)
@@ -184,6 +207,9 @@ prepare db = do
   exec db "create temporary table if not exists edit_done (id bigint, error text, moved_to text)"
   exec db "create temporary table if not exists edit_moved (was text, now text, rel text, size bigint, mtime bigint, name_crc text)"
   exec db "create temporary table if not exists desk_one (n bigint, word text)"
+  -- What narrows a whole list that is to be edited, as the api keeps
+  -- it for a query (Api.named).
+  exec db "create temporary table if not exists wanted_of (kind text, value text)"
 
 -- | A request to change tags, read and checked.
 data EditAsk = EditAsk
@@ -197,17 +223,28 @@ data EditAsk = EditAsk
 -- and a total as "3/12", or empty to remove it.
 readEditAsk :: [[Maybe ByteString]] -> Either String EditAsk
 readEditAsk ls = do
+  sets <- readEditSets ls
+  let files = [ f | [ Just "file", Just f ] <- ls, not (B.null f) ]
+  when (null files) (Left "no files: a line of file and a path")
+  when (length files > Marks.maxSubjects) (Left ("at most " <> show Marks.maxSubjects <> " files at once"))
+  Right (EditAsk sets files)
+
+-- | The `set` lines of an edit, read and checked.
+readEditSets :: [[Maybe ByteString]] -> Either String [(Field, ByteString)]
+readEditSets ls = do
   sets <- forM [ (f, v) | [ Just "set", Just f, v ] <- ls ] $ \(f, v) -> do
     field <- maybe (Left ("a field is one of: " <> B.unpack (B.unwords (map fieldWord fields)))) Right (readField f)
     value <- maybe (Left ("the value for " <> B.unpack f <> " is not text a tag can hold")) Right (clean (fromMaybe "" v))
     when (fieldWord field `elem` [ "disc", "track" ] && not (B.null value) && not (isJust (leadingNumber value))) (Left (B.unpack f <> " takes a number"))
     Right (field, value)
-  let files = [ f | [ Just "file", Just f ] <- ls, not (B.null f) ]
   when (null sets) (Left "nothing to set: a line of set, a field and a value")
   when (length (M.toList (M.fromList sets)) /= length sets) (Left "a field is set once in a request")
-  when (null files) (Left "no files: a line of file and a path")
-  when (length files > Marks.maxSubjects) (Left ("at most " <> show Marks.maxSubjects <> " files at once"))
-  Right (EditAsk sets files)
+  Right sets
+
+-- | The most files one edit of a whole list may be of. A list is
+-- chosen whole with one click, so this is what a slip can cost.
+maxEditAll :: Int
+maxEditAll = 20000
 
 -- | Where a file under `root` is held when it is taken out: the folder
 -- given, or a hidden one at the top of its own root.
@@ -268,12 +305,29 @@ route s held wake r body = case (target r, method r) of
       ]
   (t, "POST")
     | Just asked <- Marks.route t ls -> either refuse (answering tsv) asked
-    | t == "/v1/edit" -> case (kid3Path s, readEditAsk ls) of
-        (Nothing, _) -> refuse "this desk has no kid3-cli (--kid3), so it does not edit tags"
-        (_, Left why) -> refuse why
-        (_, Right a) -> answering tsv (askEdit a) <* nudge
-    | t == "/v1/edits" -> withBatch (\n db -> load db n "" >> rows db batchStatement)
+    | t == "/v1/edit", Nothing <- kid3Path s -> refuse "this desk has no kid3-cli (--kid3), so it does not edit tags"
+    -- A whole list: what narrows it is sent, and no path.
+    | t == "/v1/edit", lookup "all" pairs == Just "1" -> case readEditSets ls of
+        Left why -> refuse why
+        Right sets
+          | not (narrows whole) -> refuse "an edit of a whole list needs what narrows it: a genre, artist, album, without, q or audio line"
+          | otherwise -> do
+              asked <- withDb s held (askEditAll sets whole)
+              case asked of
+                Left why -> pure (plain 503 (B.pack why <> "\n"))
+                Right (Left why) -> refuse why
+                Right (Right reply) -> tsv reply <$ nudge
+    | t == "/v1/edit" -> case readEditAsk ls of
+        Left why -> refuse why
+        Right a -> answering tsv (askEdit a) <* nudge
+    | t == "/v1/edits" ->
+        if lookup "brief" pairs == Just "1"
+          then withBatch (\n db -> load db n "" >> ((<>) <$> rows db briefStatement <*> rows db refusedStatement))
+          else withBatch (\n db -> load db n "" >> rows db batchStatement)
     | t == "/v1/undo" -> withBatch askUndo <* nudge
+    -- What a batch has not yet written is not written. A file the
+    -- worker has in hand at that moment is still finished.
+    | t == "/v1/stop" -> withBatch (\n db -> load db n "" >> exec db "update edits e set state = 'failed', error = 'stopped before it was written', done_at = now() from desk_one o where e.batch = o.n and e.state = 'asked'" >> rows db briefStatement)
     | t == "/v1/quarantine" -> case marksNamed of
         [] -> refuse "say which: a line of mark and an open wrong mark's number"
         ids -> answering tsv (askQuarantine (lookup "dry" pairs == Just "1") ids) <* nudge
@@ -286,9 +340,10 @@ route s held wake r body = case (target r, method r) of
   where
     ls = bodyLines body
     pairs = [ (k, v) | [ Just k, Just v ] <- ls ]
+    whole = readQuery body
     numbers name = [ n | (k, v) <- pairs, k == name, Just (n, rest) <- [ B.readInt v ], B.null rest, n > 0 ]
     marksNamed = take Marks.maxSubjects (numbers "mark")
-    known = [ "/v1/desk", "/v1/mark", "/v1/unmark", "/v1/settle", "/v1/marks", "/v1/marked", "/v1/edit", "/v1/edits", "/v1/undo", "/v1/quarantine", "/v1/restore", "/v1/quarantined" ]
+    known = [ "/v1/desk", "/v1/mark", "/v1/unmark", "/v1/settle", "/v1/marks", "/v1/marked", "/v1/edit", "/v1/edits", "/v1/undo", "/v1/stop", "/v1/quarantine", "/v1/restore", "/v1/quarantined" ]
     refuse why = pure (plain 400 (B.pack why <> "\n"))
     answering shape work = either (\why -> plain 503 (B.pack why <> "\n")) shape <$> withDb s held work
     withBatch work = case numbers "batch" of
@@ -337,6 +392,60 @@ askEdit a db = do
     one = \case
       [ [ v ] ] -> v
       _ -> Nothing
+
+-- | Ask for the same change in every file a list holds: the files the
+-- catalog's own rule passes for what narrows it (Api.narrowingOf),
+-- which is what the page was listing. Refused, with nothing written
+-- down, when that is more than `maxEditAll` files or none. The reply
+-- is askEdit's: the batch, and the number of files twice.
+askEditAll :: [(Field, ByteString)] -> Query -> Db -> IO (Either String [[Maybe ByteString]])
+askEditAll sets q db = do
+  named db q
+  counted <- rows db ("select count(*) from tracks t join files f on f.path = t.path where f.stage = 'probed'" <> narrowingOf q)
+  let files = case counted of
+        [ [ Just v ] ] | Just (k, rest) <- B.readInt v, B.null rest -> k
+        _ -> 0
+  if files > maxEditAll
+    then pure (Left ("that is " <> show files <> " files, and at most " <> show maxEditAll <> " are changed at once: narrow the list"))
+    else
+      if files == 0
+        then pure (Left "the list holds no file")
+        else do
+          exec db "truncate edit_set"
+          copyIn db "edit_set (field, value)" [ [ Just (fieldWord f), Just v ] | (f, v) <- sets ]
+          batch <- rows db "select nextval('edit_batches')"
+          let n = case batch of
+                [ [ Just v ] ] -> v
+                _ -> "0"
+          exec db $
+            "insert into edits (batch, path, rel, audio_id, field, value, was, state, done_at)\
+            \ select "
+              <> n
+              <> ", f.path, f.rel, t.audio_id, s.field, s.value, w.was,\
+                 \ case when coalesce(w.was, '') = s.value then 'applied' else 'asked' end,\
+                 \ case when coalesce(w.was, '') = s.value then now() end\
+                 \ from tracks t join files f on f.path = t.path\
+                 \ cross join edit_set s cross join lateral (select "
+              <> wasSql
+              <> " as was) w where f.stage = 'probed'"
+              <> narrowingOf q
+          let count = Just (B.pack (show files))
+          pure (Right [ [ Just n, count, count ] ])
+
+-- | How a batch is getting on, in one line: the word `sum`, the
+-- changes asked, written and refused, the files they are in, and how
+-- many of those moved.
+briefStatement :: ByteString
+briefStatement =
+  "select 'sum', count(*), count(*) filter (where e.state = 'applied'), count(*) filter (where e.state = 'failed'),\
+  \ count(distinct e.path), count(distinct e.path) filter (where coalesce(e.moved_to, '') <> '')\
+  \ from edits e, desk_one o where e.batch = o.n"
+
+-- | The changes of a batch that were refused, at most two hundred, as
+-- batchStatement gives them.
+refusedStatement :: ByteString
+refusedStatement =
+  "select e.rel, e.field, e.value, e.was, e.state, e.error, e.moved_to from edits e, desk_one o where e.batch = o.n and e.state = 'failed' order by e.rel, e.field limit 200"
 
 batchStatement :: ByteString
 batchStatement =

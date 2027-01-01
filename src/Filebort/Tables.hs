@@ -16,6 +16,7 @@ module Filebort.Tables
   , subtitleAuditDdl
   , runtimeAuditDdl
   , versionChangesDdl
+  , discardedDdl
   ) where
 
 import Data.ByteString (ByteString)
@@ -131,3 +132,22 @@ runtimeAuditDdl = "CREATE TABLE IF NOT EXISTS runtime_audit (\n  folder_checksum
 -- .inference/filebort.allium, Versions.
 versionChangesDdl :: ByteString
 versionChangesDdl = "CREATE TABLE IF NOT EXISTS version_changes (\n  change_id       BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,\n  folder_checksum TEXT NOT NULL,\n  tmdb_id         TEXT NOT NULL DEFAULT '',\n  title           TEXT NOT NULL DEFAULT '',\n  was_label       TEXT NOT NULL DEFAULT '',\n  is_label        TEXT NOT NULL DEFAULT '',\n  changed_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()\n)"
+
+-- | What was thrown away: which file it was, where it was, the folder
+-- of its own it is in in the trash (nothing when it was not on disk any
+-- more; what went with it lies in the same folder), the trash it
+-- is in, and its size. `filebort trash` reads this and `filebort trash
+-- --empty` deletes by it (Upkeep).
+discardedDdl :: ByteString
+discardedDdl =
+  "create table if not exists desk_discarded (\
+  \ id bigserial primary key,\
+  \ file_id bigint not null,\
+  \ crc32 text not null default '',\
+  \ name text not null default '',\
+  \ kind text not null default '',\
+  \ was text not null,\
+  \ now_at text not null default '',\
+  \ trash_root text not null default '',\
+  \ bytes bigint not null default 0,\
+  \ at timestamptz not null default now())"

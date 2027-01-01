@@ -288,6 +288,9 @@ module Nixtune.Catalog.Api
   , maxPage
   , Query (..)
   , readQuery
+  , narrowingOf
+  , narrows
+  , named
   , sortKeys
   , queryFields
   , soundFields
@@ -1017,29 +1020,47 @@ valuesStatement column q =
   "select v, count(*) from (select "
     <> column
     <> " as v from tracks t join files f on f.path = t.path where f.stage = 'probed'"
-    <> narrowed "genre" "t.genre"
-    <> narrowed "artist" "coalesce(nullif(t.album_artist, ''), t.artist)"
-    <> narrowed "album" "t.album"
-    <> lacking q "genre" "t.genre"
-    <> lacking q "artist" "coalesce(nullif(t.album_artist, ''), t.artist)"
-    <> lacking q "album" "t.album"
+    <> narrowingOf q
+    <> ") found group by v order by lower(v) nulls first limit "
+    <> B.pack (show maxPage)
+
+-- | The condition a query's `genre`, `artist`, `album`, `without`, `q`
+-- and `audio` lines put on a file's tags (t), as text that follows a
+-- `where`: it begins with " and ", or is empty when none of those
+-- lines was sent. The values are read from `wanted_of`, which `named`
+-- fills, so nothing a client sent is in the statement.
+--
+-- Several lines of one name are any of them. `without` of a name is
+-- the files whose tag of that name says nothing, and with values of
+-- the same name beside it, those files as well as the ones that say
+-- one of the values: "(says nothing)" is chosen in a column like any
+-- other row of it.
+--
+-- /v1/values, /v1/query and the desk's edit of a whole list
+-- (Desk.askEditAll) all narrow by this, so the files an edit is
+-- written to are the files the page was listing.
+narrowingOf :: Query -> ByteString
+narrowingOf q =
+  tagIs "genre" "t.genre"
+    <> tagIs "artist" "coalesce(nullif(t.album_artist, ''), t.artist)"
+    <> tagIs "album" "t.album"
+    <> (if has "audio" q then " and t.audio_id in (select value from wanted_of where kind = 'audio')" else "")
     <> ( if has "q" q
            then " and exists (select 1 from wanted_of where kind = 'q' and position(lower(value) in lower(concat_ws(chr(1), t.title, t.artist, t.album_artist, t.album, t.genre, t.date))) > 0)"
            else ""
        )
-    <> ") found group by v order by lower(v) nulls first limit "
-    <> B.pack (show maxPage)
   where
-    narrowed kind col
-      | has kind q = " and " <> col <> " in (select value from wanted_of where kind = '" <> kind <> "')"
-      | otherwise = ""
+    tagIs kind column = case (has kind q, ("without", kind) `elem` wants q) of
+      (True, True) -> " and (" <> among kind column <> " or " <> empty column <> ")"
+      (True, False) -> " and " <> among kind column
+      (False, True) -> " and " <> empty column
+      (False, False) -> ""
+    among kind column = column <> " in (select value from wanted_of where kind = '" <> kind <> "')"
+    empty column = "coalesce(" <> column <> ", '') = ''"
 
--- | A `without` line: only files whose tag of that name says nothing.
--- The name is one of three words of this file, never a client's text.
-lacking :: Query -> ByteString -> ByteString -> ByteString
-lacking q name column
-  | ("without", name) `elem` wants q = " and coalesce(" <> column <> ", '') = ''"
-  | otherwise = ""
+-- | Whether any of the lines `narrowingOf` reads was sent.
+narrows :: Query -> Bool
+narrows q = any (`has` q) [ "genre", "artist", "album", "audio", "q", "without" ]
 
 -- | What a result can be ordered by, and the SQL each name stands for,
 -- over the columns of `best` below. Text is ordered without case.
@@ -1148,22 +1169,12 @@ resultStatement table qid q =
        \ left join seed on true\
        \ where f.stage = 'probed'"
     <> narrowed "file" "f.rel"
-    <> narrowed "audio" "t.audio_id"
-    <> narrowed "genre" "t.genre"
+    <> narrowingOf q
     <> narrowed "key" "s.camelot"
     <> maybe "" (\n -> " and s.bpm >= " <> B.pack (show n)) (fst (tempo q))
     <> maybe "" (\n -> " and s.bpm <= " <> B.pack (show n)) (snd (tempo q))
     <> (if has "like" q then " and seed.seed_id is not null and t.audio_id <> seed.seed_id" else "")
     <> concatMap' alike (likeBy q)
-    <> narrowed "artist" "coalesce(nullif(t.album_artist, ''), t.artist)"
-    <> narrowed "album" "t.album"
-    <> lacking q "genre" "t.genre"
-    <> lacking q "artist" "coalesce(nullif(t.album_artist, ''), t.artist)"
-    <> lacking q "album" "t.album"
-    <> ( if has "q" q
-           then " and exists (select 1 from wanted_of where kind = 'q' and position(lower(value) in lower(concat_ws(chr(1), t.title, t.artist, t.album_artist, t.album, t.genre, t.date))) > 0)"
-           else ""
-       )
     <> ( if has "who" q
            then
              " and (lower(t.artist) in (select lower(value) from wanted_of where kind = 'who')\

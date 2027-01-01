@@ -117,18 +117,41 @@ input.year { width: 6rem; }
 /* The music library as three columns to narrow by. */
 .cols { flex: none; padding: 0.6rem var(--edge) 0; }
 .three { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.7rem; }
-.col { display: flex; flex-direction: column; height: 26vh; height: 26dvh; min-height: 9rem; background: var(--raised); border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
-.col h2 { flex: none; margin: 0; padding: 0.4rem 0.8rem; font-size: 0.78rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.08em; color: var(--dim); border-bottom: 1px solid var(--line); }
+.col { display: flex; flex-direction: column; height: 34vh; height: 34dvh; min-height: 12rem; background: var(--raised); border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
+/* A column's head: its name, how many values it holds and how many are
+   chosen, and its clear. Under it, the column's own box. */
+.colhead { flex: none; display: flex; align-items: center; gap: 0.5rem; padding: 0.25rem 0.3rem 0.25rem 0.8rem; border-bottom: 1px solid var(--line); }
+.col h2 { flex: none; margin: 0; padding: 0; font-size: 0.78rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.08em; color: var(--dim); }
+.colhead .count { flex: 1; min-width: 0; color: var(--dim); font-size: 0.8rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.colclear { flex: none; background: none; border: 0; border-radius: 0.3rem; padding: 0.2rem 0.5rem; color: var(--ink); cursor: pointer; }
+.colclear:hover { background: var(--lifted); }
+.colclear.idle { visibility: hidden; }
+.colfind { flex: none; display: flex; gap: 0.4rem; align-items: center; padding: 0.3rem 0.5rem; border-bottom: 1px solid var(--line); }
+.colfind input { flex: 1; min-width: 0; padding: 0.25rem 0.55rem; font-size: 0.88rem; }
+.colfind .these { flex: none; padding: 0.2rem 0.55rem; font-size: 0.8rem; white-space: nowrap; }
+.colfind .these.off { display: none; }
 .vcol { flex: 1; --pitch: 2rem; }
 .val {
-  display: flex; align-items: center; justify-content: space-between; gap: 0.6rem; width: 100%; height: var(--pitch);
-  background: none; border: 0; padding: 0 0.8rem; text-align: left; cursor: pointer;
+  display: flex; align-items: center; gap: 0.55rem; width: 100%; height: var(--pitch);
+  background: none; border: 0; padding: 0 0.8rem 0 0.55rem; text-align: left; cursor: pointer;
 }
 .val span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.val .word { flex: 1; min-width: 0; }
+.val.all .word { padding-left: 1.55rem; }
+/* The box at a value's left adds it to what is chosen or takes it out,
+   for a hand with no ctrl key. */
+.val .tick { flex: none; width: 1rem; height: 1rem; border: 1.5px solid var(--dim); border-radius: 0.2rem; box-sizing: border-box; }
+.val .tick:hover { border-color: var(--amber); }
+.val .tick { display: grid; place-items: center; font-size: 0.8rem; line-height: 1; font-weight: 700; }
+.val.on .tick { border-color: var(--amber-ink); color: var(--amber-ink); }
+.val.on .tick::after { content: "\2713"; }
 .val small { color: var(--dim); flex: none; }
 .val:hover { background: var(--lifted); }
 .val.on { background: var(--amber); color: var(--amber-ink); }
 .val.on small { color: var(--amber-ink); }
+/* Rows are chosen, not read: a click, and a click with shift, take no
+   text (filebort-desk.allium, ChoosingSelectsNoText). */
+.vlist, .trow, .val, .card, .erow, .pickrow { -webkit-user-select: none; user-select: none; }
 
 /* The list and, beside it, what is chosen. */
 .work { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) 22rem; gap: 1rem; padding: 0.7rem var(--edge) 0; }
@@ -300,7 +323,9 @@ ul.found span { color: var(--dim); }
   .cols { padding: 0.5rem 0 0; }
   .three { display: flex; gap: 0.5rem; overflow-x: auto; scroll-snap-type: x mandatory; padding: 0 var(--edge); scrollbar-width: none; }
   .three::-webkit-scrollbar { display: none; }
-  .col { flex: 0 0 80%; scroll-snap-align: center; height: 31vh; height: 31dvh; }
+  .col { flex: 0 0 80%; scroll-snap-align: center; height: 36vh; height: 36dvh; }
+  .val .tick { width: 1.25rem; height: 1.25rem; }
+  .val.all .word { padding-left: 1.8rem; }
   .vcol { --pitch: 2.7rem; }
   .val { font-size: 1.02rem; }
 

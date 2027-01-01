@@ -12,7 +12,7 @@ import Filebort.Release (Candidate (..))
 import Filebort.Resolve
 import Filebort.Sort (Kind (..), Sorting (..), classify, sortDownloads)
 import Filebort.Stages (Config (..), acrossMounts, transfer)
-import Filebort.Tmdb (Api (..), Kept (..), Series (..), candidatesFrom, envelope, keptSearch)
+import Filebort.Tmdb (Api (..), Keep (..), Kept (..), Series (..), askAgain, candidatesFrom, deskKeep, envelope, keptSearch, runKeep)
 import Nixtune.Catalog.Crc (crcOfFile, crcOfFileWith)
 import System.Directory
 import Test.Hspec
@@ -93,12 +93,36 @@ spec = describe "planning a rename" $ do
     put (d <> "/in/Some Folder/whatever.mkv") "123456789"
     put (d <> "/in/Some Folder/movie.nfo") "<?xml version=\"1.0\"?>\n<movie>\n  <title>Wrong Title</title>\n  <year>2001</year>\n  <uniqueid type=\"imdb\">tt1</uniqueid>\n  <uniqueid type=\"tmdb\" default=\"true\">603</uniqueid>\n</movie>\n"
     put (d <> "/in/Some Folder/release.nfo") "ASCII art, not XML: imdb.com/title/tt0133093/"
-    movieHint (d <> "/in/Some Folder/whatever.mkv") `shouldReturn` MovieHint (Just "Wrong Title") (Just 2001) (Just 603)
+    movieHint (d <> "/in") (d <> "/in/Some Folder/whatever.mkv") `shouldReturn` MovieHint (Just "Wrong Title") (Just 2001) (Just 603)
     Right t <- planMovies o (tmdb asked) movieFormat (d <> "/in") (d <> "/buf")
     tWould t `shouldBe` 1
     readIORef asked `shouldReturn` [ "movie 603" ]
     out <- readIORef said
     any ("by nfo_id, confidence 100" `isInfixOf`) out `shouldBe` True
+  it "does not let an NFO lying loose in the queue speak for the videos loose beside it" $ withRig "stray" $ \(d, o, _, asked) -> do
+    let nfo ident = "<movie><title>The Matrix</title><year>1999</year><uniqueid type=\"tmdb\">" <> ident <> "</uniqueid></movie>"
+        nobody = MovieHint Nothing Nothing Nothing
+    put (d <> "/in/Twins.1988.mkv") "123456789"
+    put (d <> "/in/Other.Film.2001.mkv") "12345678"
+    put (d <> "/in/movie.nfo") (nfo "603")
+    movieHint (d <> "/in") (d <> "/in/Twins.1988.mkv") `shouldReturn` nobody
+    movieHint (d <> "/in/") (d <> "/in/Other.Film.2001.mkv") `shouldReturn` nobody
+    -- so neither is named The Matrix: each is searched for by its own name
+    Right _ <- planMovies o (tmdb asked) movieFormat (d <> "/in") (d <> "/buf")
+    done <- readIORef asked
+    done `shouldSatisfy` notElem "movie 603"
+    done `shouldSatisfy` elem "search movie \"Twins\" 1988"
+    -- an NFO named as a video is speaks for that video, and for no other
+    put (d <> "/in/twins.1988.nfo") (nfo "2")
+    movieHint (d <> "/in") (d <> "/in/Twins.1988.mkv") `shouldReturn` MovieHint (Just "The Matrix") (Just 1999) (Just 2)
+    movieHint (d <> "/in") (d <> "/in/Other.Film.2001.mkv") `shouldReturn` nobody
+  it "lets an unnamed NFO speak for its folder, and a named one for its video only" $ do
+    speaksFor False [ "a.mkv" ] "a.mkv" "movie.nfo" `shouldBe` True
+    speaksFor False [ "a.cd1.mkv", "a.cd2.mkv" ] "a.cd2.mkv" "movie.nfo" `shouldBe` True
+    speaksFor False [ "a.mkv", "b.mkv" ] "b.mkv" "a.nfo" `shouldBe` False
+    speaksFor False [ "a.mkv", "b.mkv" ] "a.mkv" "A.nfo" `shouldBe` True
+    speaksFor True [ "a.mkv", "b.mkv" ] "a.mkv" "movie.nfo" `shouldBe` False
+    speaksFor True [ "a.mkv" ] "a.mkv" "a.nfo" `shouldBe` True
   it "settles two candidates tied on title and year by the one whose running time is the file's" $ withRig "runtime" $ \(d, o, said, asked) -> do
     put (d <> "/in/Twins.1988.mkv") "123456789"
     Right t <- planMovies o (tmdb asked) movieFormat (d <> "/in") (d <> "/buf")
@@ -180,6 +204,17 @@ spec = describe "planning a rename" $ do
     keptSearch "{\"key\":\"X\"}" `shouldBe` KeptNothing
     keptSearch "{\"status_code\":7,\"status_message\":\"Invalid API key\"}" `shouldBe` KeptNothing
     keptSearch "not json" `shouldBe` KeptNothing
+
+  it "asks again for a kept search once it is old: nothing found after a day, something after thirty" $ do
+    let found = envelope "The Matrix" "{\"results\":[{\"id\":603,\"title\":\"The Matrix\"}]}"
+        nothing = envelope "Not Yet There" "{\"results\":[]}"
+        failure = "{\"key\":\"X\",\"error\":\"TMDB said 504\"}"
+        day = 86400
+    map (\(age, body) -> askAgain runKeep age body) [ (day - 1, nothing), (day, nothing), (day - 1, failure), (day, failure), (30 * day - 1, found), (30 * day, found), (0, "not json") ]
+      `shouldBe` [ False, True, False, True, False, True, True ]
+    -- at the desk a person is looking: nothing and a failure are always asked for again
+    map (\(age, body) -> askAgain deskKeep age body) [ (0, nothing), (0, failure), (day - 1, found), (day, found) ] `shouldBe` [ True, True, False, True ]
+    kEmpty runKeep `shouldBe` day
 
   it "keeps a search in uniDork's envelope, TMDB's body untouched inside it" $ do
     let body = "{\"page\":1,\"results\":[{\"id\":603,\"title\":\"The Matrix\",\"original_title\":\"The Matrix\",\"release_date\":\"1999-03-31\",\"popularity\":80.5}]}"

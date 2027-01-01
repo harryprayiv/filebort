@@ -5,7 +5,7 @@ module ReleaseSpec (spec) where
 import Data.IORef (modifyIORef', newIORef, readIORef)
 import Filebort.Naming (Movie (..))
 import Filebort.Release
-import Filebort.Resolve (MovieHint (..), MovieOutcome (..), resolveMovie)
+import Filebort.Resolve (MovieHint (..), MovieOutcome (..), resolveMovie, tooShortFor)
 import Filebort.Tmdb (Api (..))
 import Test.Hspec
 
@@ -75,6 +75,20 @@ spec = describe "reading a release name and weighing TMDB's candidates" $ do
       asked <- newIORef []
       out <- resolveMovie (api asked []) "The Big Gundown (1966) [x265].mkv" 5640 noHint
       out `shouldBe` MovieNoResults
+    -- The owner, 2027-01-01: "They are samples that made it into
+    -- renaming. Blade runner is not 5 minutes long."
+    it "does not take a file that runs for less than a fifth of the movie, and offers the movie for it" $ do
+      asked <- newIORef []
+      out <- resolveMovie (api asked [ (1966, [ gundown "1966-11-29" ]) ]) "The Big Gundown (1966) [x265].mkv" 300 noHint
+      out `shouldBe` MovieTooShort (gundown "1966-11-29") 5 110
+    it "takes a file said by an id whatever its length" $ do
+      asked <- newIORef []
+      out <- resolveMovie (api asked []) "sample.mkv" 300 (MovieHint Nothing Nothing (Just 26593))
+      out `shouldBe` MovieResolved (Movie 26593 Nothing "The Big Gundown" (Just 1967) 110) 100 "nfo_id"
+    it "counts a fifth of the runtime: a half and a third of a movie are over it" $ do
+      map (tooShortFor 110) [ 300, 1319, 1320, 2200, 3300 ] `shouldBe` [ True, True, False, False, False ]
+      -- nothing is too short for a movie with no runtime, and a file of no known length is not judged
+      (tooShortFor 0 300, tooShortFor 110 0) `shouldBe` (False, False)
   describe "a movie named with its series before its title" $ do
     let trousers = "Wallace & Gromit\42889 The Wrong Trousers (1993) (1080p BluRay x265 Ghost).mkv"
         loaf = "Wallace & Gromit\42889 A Matter of Loaf and Death (2008) (1080p BluRay x265 Ghost).mkv"
