@@ -6,6 +6,9 @@ module Desk.Model
   ( Action(..)
   , Batch
   , Detail
+  , Subtitle
+  , Picture
+  , Shot
   , FileInfo
   , Found
   , Waiting
@@ -204,7 +207,25 @@ type FileInfo =
   , codec :: String
   , bytes :: String
   , matched :: Array String
+  -- What a person can see to for this file (the video desk's
+  -- /v1/file): its subtitles, its title's pictures, and the languages
+  -- subtitles are wanted in.
+  , subs :: Array Subtitle
+  , pics :: Array Picture
+  , wants :: Array String
   }
+
+-- | One subtitle of a video: a stream inside it, or a file of its own.
+-- `kind` is inside, beside, loose, wrong, forced or unknown, and
+-- `path` is empty for a stream.
+type Subtitle = { kind :: String, lang :: String, name :: String, path :: String, note :: String }
+
+-- | One kind of picture of a title, poster, fanart or logo, and
+-- whether its folder has it.
+type Picture = { kind :: String, there :: Boolean }
+
+-- | A picture TMDB has for a title.
+type Shot = { path :: String, width :: String, height :: String, lang :: String }
 
 -- | A movie or a show TMDB answered a search with.
 type Found = { tmdb :: String, title :: String, original :: String, date :: String, overview :: String, poster :: String }
@@ -229,6 +250,9 @@ type Detail =
   , at :: String
   , extra :: Array Int
   , big :: Maybe Int
+  -- The pictures TMDB has of the kind being chosen, "" for none asked.
+  , offerKind :: String
+  , offers :: Array Shot
   }
 
 -- | An episode file the renamer could not place.
@@ -424,6 +448,15 @@ data Action
   | TypeAt String
   | AddStill
   | Enlarge (Maybe Int)
+  -- A title's subtitles and pictures, in its file's view.
+  | SubName String String
+  | SubOut String
+  | SubFetch (Array String)
+  | ArtOffers String
+  | GotOffers String String (Either String Rows)
+  | ArtSet String String
+  | Again
+  | Told String (Either String Rows)
   | GotWaiting (Either String Rows)
   | ToggleConsole
   | Scrolled Pane Number Number Number
@@ -1021,7 +1054,7 @@ step action s = case action of
 
   OpenFile id ->
     let
-      s1 = detailed s { detail = Just { id, file: Nothing, as: "movie", marks: [], q: "", year: "", asked: false, found: [], show: Nothing, season: "", episodes: "", number: "", at: "", extra: [], big: Nothing } }
+      s1 = detailed s { detail = Just { id, file: Nothing, as: "movie", marks: [], q: "", year: "", asked: false, found: [], show: Nothing, season: "", episodes: "", number: "", at: "", extra: [], big: Nothing, offerKind: "", offers: [] } }
     in
       Tuple s1 (fileAgain s1 <> fileMarks s1)
 
@@ -1048,6 +1081,9 @@ step action s = case action of
               , matched:
                   (filter (\m -> cell 0 m == "movie") lines <#> \m -> cell 2 m <> (if cell 3 m == "" then "" else " (" <> cell 3 m <> ")") <> "  \x00b7  TMDB " <> cell 1 m <> "  \x00b7  " <> cell 4 m <> ", " <> cell 5 m <> "%")
                     <> (filter (\m -> cell 0 m == "episode") lines <#> \m -> cell 2 m <> " S" <> cell 3 m <> " E" <> cell 4 m <> (if cell 5 m == "" then "" else "  " <> cell 5 m) <> "  \x00b7  TMDB " <> cell 1 m <> "  \x00b7  " <> cell 6 m <> ", " <> cell 7 m <> "%")
+              , subs: filter (\m -> cell 0 m == "sub") lines <#> \m -> { kind: cell 1 m, lang: cell 2 m, name: cell 3 m, path: cell 4 m, note: cell 5 m }
+              , pics: filter (\m -> cell 0 m == "art") lines <#> \m -> { kind: cell 1 m, there: cell 2 m == "1" }
+              , wants: filter (\m -> cell 0 m == "want") lines <#> cell 1
               }
             first' = d.file == Nothing
             d1 = d { file = Just file, as = if first' then file.kind else d.as, q = if first' then file.readTitle else d.q, year = if first' then file.readYear else d.year }
@@ -1163,6 +1199,62 @@ step action s = case action of
   Enlarge which -> case s.detail of
     Just d -> Tuple (enlarged s { detail = Just d { big = which } }) []
     Nothing -> Tuple s []
+
+  -- One of the file's own subtitles named for a language, so a player
+  -- finds it. The desk renames it and nothing else.
+  SubName path lang -> case s.detail of
+    Just d -> Tuple s { said = "Naming it." } [ Post VideoDesk "/v1/sub-name" [ line [ "file", d.id ], line [ "path", path ], line [ "lang", lang ] ] (Told "Named.") ]
+    Nothing -> Tuple s []
+
+  SubOut path -> case s.detail of
+    Just d -> Tuple s { said = "Putting it aside." } [ Post VideoDesk "/v1/sub-out" [ line [ "file", d.id ], line [ "path", path ] ] (Told "Put aside.") ]
+    Nothing -> Tuple s []
+
+  -- subdl asked now, for these languages of this file.
+  SubFetch langs -> case s.detail of
+    Just d | not (null langs) -> Tuple s { said = "Asking subdl. Each file it has is read against the video before it is kept." } [ Post VideoDesk "/v1/sub-fetch" ([ line [ "file", d.id ] ] <> map (\l -> line [ "lang", l ]) langs) (Told "subdl was asked.") ]
+    _ -> Tuple s []
+
+  -- TMDB's pictures of one kind for this title. Asking for the kind
+  -- that is showing puts them away.
+  ArtOffers kind -> case s.detail of
+    Just d
+      | d.offerKind == kind -> Tuple (detailed s { detail = Just d { offerKind = "", offers = [] } }) []
+      | otherwise -> Tuple s { said = "Asking TMDB for its pictures." } [ Post VideoDesk "/v1/art-offers" [ line [ "file", d.id ], line [ "kind", kind ] ] (GotOffers d.id kind) ]
+    Nothing -> Tuple s []
+
+  GotOffers id kind got -> case s.detail, got of
+    Just d, Right lines | d.id == id ->
+      Tuple
+        ( detailed s
+            { detail = Just d { offerKind = kind, offers = lines <#> \r -> { path: cell 0 r, width: cell 1 r, height: cell 2 r, lang: cell 3 r } }
+            , said = if null lines then "TMDB has no " <> kind <> " for it." else "Choose one. The picture that is there now is kept aside in the folder, not deleted."
+            }
+        )
+        []
+    Just d, Left why | d.id == id -> failed "TMDB's pictures" why s
+    _, _ -> Tuple s []
+
+  ArtSet kind path -> case s.detail of
+    Just d ->
+      Tuple (detailed s { detail = Just d { offerKind = "", offers = [] }, said = "Fetching that picture." })
+        [ Post VideoDesk "/v1/art-set" [ line [ "file", d.id ], line [ "kind", kind ], line [ "path", path ] ] (Told "The picture is changed.") ]
+    Nothing -> Tuple s []
+
+  -- The file sent through the renamer again as what it already is.
+  Again -> case s.detail of
+    Just d -> Tuple s { said = "Sending it back to its queue." } [ Post VideoDesk "/v1/again" [ line [ "file", d.id ] ] (Told "Sent back.") ]
+    Nothing -> Tuple s []
+
+  -- What the desk answered in words, said as it came, and the file
+  -- looked at again.
+  Told what got -> case got of
+    Left why -> failed "It was not done" why s
+    Right lines ->
+      let
+        words = filter (_ /= "") (map (\r -> trim (cell 0 r)) lines)
+      in
+        Tuple s { said = if null words then what else String.joinWith "  \x00b7  " words } (reviewing s <> fileAgain s)
 
   -- A list has been scrolled. Its window follows, and near the end of
   -- what has come, more is asked for.

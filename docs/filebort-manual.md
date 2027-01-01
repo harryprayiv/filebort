@@ -131,9 +131,23 @@ With a season: `S01E03`, `s01e03`, `S1E3`, `S01.E03`, `S01 E03`, `S01_E03`, `S01
 
 With a season from the folder (`Season 4/`, `S6 .../`): `401`, `Ep 5`, `1of6`, a leading number.
 
+A name that begins with its season and episode and a dash between: `1-10 Dickens of a Christmas`, `2-03 A Friend in Deed`. The show comes from the folder the files are in. If they lie loose in the queue with no show folder, select them under Review on the desk and say the show once.
+
 With no season anywhere: `Show - 03`, `[Group] Show - 03v2 [1080p]`, `Show E03`, `Show Ep03`, `Show Episode 3`, `Show Part 3`, `Show 3of6`, `Show (3 of 6)`. These are renamed when TMDB's show has exactly one season. When it has several, the file waits and the journal says so.
 
-Not read: `Show.103.Title` with no season folder, `Show.1.03.Title`, `Show 1-03`, and a date, `Show.2024.03.15`. A daily show named by date has to be assigned by hand for now.
+Not read: `Show.103.Title` with no season folder, `Show.1.03.Title`, `Show 1-03` in the middle of a name, and a date, `Show.2024.03.15`. A daily show named by date has to be assigned by hand for now.
+
+### A title that is placed and was never finished
+
+A movie or an episode that uniDork placed, or that was in the library before either program, can be sent through the renamer again as what it already is:
+
+**blade**
+
+```
+sudo filebort again FILE_ID
+```
+
+`FILE_ID` is a placeholder for the file's number, which is in the address of its view on the desk and in `sudo filebort pending`. Several numbers can be given. The file goes back to its queue with its match kept. The next run names it by the formats in force, writes its NFO, takes its subtitles along, fetches the ones it lacks, moves it back to the library and fetches its pictures. What it left behind, its old NFO, pictures and folder, goes to the quarantine folder. On the desk this is "Send it through the renamer again" in the file's view.
 
 ### A file that is in the wrong kind
 
@@ -190,7 +204,9 @@ Music names are not configurable. They are your Picard script and `music.sh`, po
 
 Languages come from `services.filebort.video.subtitles.languages`. blade has `en`, `es`, `th`.
 
-**What happens by itself.** When a movie is renamed, the subtitle files that came with the download are moved beside it as `name.LANG.ext`. For each wanted language that is neither beside the video nor inside it as a stream, subdl is asked. Up to three of subdl's files are read against the video and the first with nothing wrong is saved. The `subs` stage does the same for movies waiting in the buffer. TV episodes take along what the download brought and are not fetched for during a run.
+**What happens by itself.** When a video is renamed, its own subtitle files go with it. A subtitle is the video's own when the video is alone in its folder, when the subtitle's name begins with the video's, when it is in a `Subs` folder under the video's name, or when its name has the video's season and episode. Its language is what its name says (`Movie.en.srt`, `Subs/2_English.srt`), and when the name says nothing, what its words say. It is moved beside the video as `name.LANG.ext`. A subtitle of a language you do not want is left where it was.
+
+For a movie, each wanted language that is then neither beside the video nor inside it as a stream is asked of subdl. Up to three of subdl's files are read against the video and the first with nothing wrong is saved. The `subs` stage does the same for movies waiting in the buffer. TV episodes take along what the download brought and are not fetched for during a run.
 
 **Going back through the library.** Two commands, run by hand.
 
@@ -206,8 +222,9 @@ Looks at every movie and episode in the library and writes no file. For each wan
 | --- | --- |
 | `inside` | the video carries a subtitle stream tagged with the language |
 | `beside` | a file `name.LANG.*` is beside it and nothing was found wrong with it |
-| `wrong` | one is beside it and is wrong, with why |
-| `missing` | neither |
+| `loose` | a good subtitle of the language is in the folder where a player will not find it: in a `Subs` folder, under another name, or named `name.und.srt` or `name.srt` with words of the language |
+| `wrong` | one is named for the language and is wrong, with why |
+| `missing` | none of these |
 
 Wrong means one of: fewer than 20 lines; its last line ends more than 90 seconds after the video does (it is for a longer cut); its last line ends more than a quarter of the video before the end (it is for a shorter cut, or for part one of two); its words are another language than its name says. The language is told by script for Thai, Japanese, Korean, Chinese, Russian, Greek, Hebrew, Arabic and Hindi, and by the commonest short words for English, Spanish, French, German, Italian, Portuguese and Dutch. Picture subtitles (`.sub` with `.idx`, `.sup`) are counted as present and not read.
 
@@ -218,6 +235,18 @@ sudo filebort subs-audit --show=200
 ```
 
 The same, listing the first 200 that are wrong or missing instead of 20.
+
+```
+sudo filebort subs-adopt --dry-run
+```
+
+Lists each loose subtitle and the name it would get, and renames nothing.
+
+```
+sudo filebort subs-adopt
+```
+
+Renames each loose subtitle to `name.LANG.ext` beside its video. A name that is taken is left. Run this before fetching: subdl is not asked for a language that is loose.
 
 ```
 sudo filebort subs-fetch --dry-run
@@ -243,7 +272,7 @@ Run `subs-audit` again after fetching to see the new counts. To count the table 
 sudo -u filebort psql -d filebort -c "select state, count(*) from subtitle_audit group by state order by state"
 ```
 
-subdl's request and answer formats were written from its API page and tried against a stand-in. The first real run on blade is the first time they meet subdl itself: start with `--limit=5` and read what it says.
+The first run on blade, on 2027-01-01, asked subdl about five movies and wrote one Spanish subtitle, so the movie request works against subdl itself. The request for an episode has not been tried against subdl yet.
 
 ## 8. Lengths, cuts and versions
 
@@ -345,6 +374,9 @@ journalctl -u filebort-music.service -n 100 --no-pager
 - **Movies** and **TV**: the libraries as cards. Open a title for its facts, stills and marks.
 - **Review**: the queues and what is held. Identify a file by TMDB search, TMDB number or IMDb id; say the show for several files at once; switch a file between movie and TV.
 - Any item can be favorited, labelled, or marked wrong with a note.
+- **A file's view** lists its subtitles: the streams inside it and its own files, each with its language and whether a player finds it. A file can be named for a language, put aside (renamed with `.wrong`), and subdl can be asked for a language on the spot.
+- The same view shows the title's poster, fanart and logo. "Change the poster" lists TMDB's pictures of that kind, and choosing one fetches it. The picture that was there is moved into `.filebort-art` in the same folder.
+- **Send it through the renamer again** is there for any file that is not waiting in a queue.
 - **Take out** moves a file to the quarantine folder and never deletes it. A quarantined file can be put back, or identified and sent through the renamer again.
 - The console, a panel that opens from its own control, lists what the desk was told and what it answered.
 
@@ -378,7 +410,9 @@ A change to filebort itself reaches blade only after it is pushed and the lock i
 | A movie sits in the queue | `sudo filebort pending`, then section 5 |
 | An episode sits in the queue | the `tv resolve` lines of the last run, then section 5 |
 | Kodi shows one movie twice with odd cut names | section 8: run `sudo filebort movie-runtimes` and read the verdicts for that title |
-| Subtitles are for another cut or language | `sudo filebort subs-audit --show=200`, then `subs-fetch --replace-wrong` |
+| Subtitles are for another cut or language | `sudo filebort subs-audit --show=200`, then `subs-fetch --replace-wrong`; or the file's view on the desk |
+| A subtitle came with the download and is not used | `sudo filebort subs-audit`, then `sudo filebort subs-adopt --dry-run` |
+| A genre edit on the desk is refused with "did not read back" | fixed on 2027-01-01 for files that hold a field twice; if it still happens the refusal says what the file read back as |
 | Is a key accepted | `sudo filebort keys`: each key is there or not, and its service accepts it or not. No key is printed |
 | The desk page does not load | `systemctl status filebort-music-desk filebort-video-desk nginx --no-pager` |
 | The music queue is not emptying | `sudo filebort music shelved` |

@@ -816,6 +816,21 @@ Found and NOT changed, because `movie-nfo` stamps what `movie-versions` decides 
 
 Not tried: subdl itself (a stand-in answered from files), Harry's library, and a date-named daily show, which is not read at all.
 
+### The seventh pass, 2027-01-01 07:12
+
+Harry ran the sixth pass on blade and sent what it printed, with a failed genre edit from the desk and three asks: a way to edit a title's subtitles and artwork, a way to send a title back through the queue to pick up what uniDork left out, and that filebort sees the `.srt` that came with a video, ignores it and scrapes for one.
+
+What blade's run showed is in `filebort.allium` under `RuntimeAudit`, `SubtitleAudit` and `SubtitleFetch`. In short: 7132 movie folders, 6221 fit, 31 parts, 317 short, 543 long, 0 named cuts, 41 fast copies; subtitles mostly missing for `es` and `th`; subdl answered and one subtitle was written; 44 episode files named `1-10 Title` were not read.
+
+- **Genre edit** (`TagEdit.spare`, rule `EditLeavesOneValue` in the desk's spec): a FLAC holding GENRE twice could never read back as one value, because kid3 sets the first and leaves the rest. The extra values are taken out first.
+- **`1-10 Title`** (`Episode.leadingPair`): read for a file in the TV queue, and by the sorter for three or more such files.
+- **A download's own subtitles** (`LocalSubs.own`, `namedLang`, `harvestLocal`; rule `LocalSubtitles`): whose a subtitle is, and its language from its name or else its words. Before, an unlabelled `.srt` became `base.und.srt` and the language was fetched anyway, and a season's first episode took every episode's subtitles.
+- **`loose`** is a fifth answer of the audit, and **`filebort subs-adopt`** renames those.
+- **`filebort again FILE_ID...`** (`Stages.again`, `matchOf`; rule `Again`).
+- **The desk** (`VideoDesk`: `/v1/file` now lists subtitles and pictures; `/v1/sub-name`, `/v1/sub-out`, `/v1/sub-fetch`, `/v1/art/ID/KIND`, `/v1/art-offers`, `/v1/art-set`, `/v1/again`; the page's `careOf`). `SubAudit.fetchOne` is the one place a subtitle is fetched and checked, for the run and for the desk.
+
+Still not changed: `Versions`. The numbers are in now, and the four faults in the spec stand.
+
 Not built, in the order I would take them: the heart and the flag on nixtune's own page (the music desk's `/v1/mark` is what it would call, through the room's nginx as the api is); the way back through the renamer for a library file whose match was wrong; windowed lists in the page; editing a movie's NFO; a label written into a file's tags.
 
 ## Where things are
@@ -825,7 +840,7 @@ Not built, in the order I would take them: the heart and the flag on nixtune's o
 - `app/FilebortMain.hs`: the verbs of both sides, the pipelines, the video settings.
 - `src/Filebort/`: movies and TV. `Stages` (probe, resolve, rename, sweep, move), `Library` (index, versions, nfo), `Subdl`, `Art`, `Upkeep` (pending, status, backup, repath), `Recheck` (check-names), `Keys` (keys), `Database` and `Tables` (uniDork's schema and statements), `Tmdb`, `Fetch` (curl, with keys kept off the command line), and the pure parts: `Release`, `Episode`, `Naming`, `Format`, `Resolve`, `Versions`, `Index`, `Nfo`, `Xml`, `VideoFacts`, `LocalSubs`, `Plan`.
 - `src/Nixtune/Catalog/`: music, 28 modules, a copy of nixtune's catalog under the names they have there. `Catalog` (the resident program and its stages), `Settings` (the flags), `Schema` (the tables), `Shelve`, `Name`, `Identify`, `Hear`, `Retag`, `Tidy` (putting new music away and naming it), `Verify`, `Ask`, `Print`, `Verdict` (checking a file's sound against its tags), `Analyse`, `Sound`, `Levels` (measuring), `Api` and `Report` (what a player and Prometheus read), `Machine`, `Pace` (how hard it works), and the tools: `Probe`, `Walk`, `Psql`, `Child`, `Json`, `Flac`, `Crc`, `Ascii`.
-- `test/`: 504 examples. `AuditSpec.hs` is the sixth pass's: subtitles read and judged, the audit's answers, the runtime verdicts. `DeskSpec.hs` is the desk's: marks, edit requests, tag edits' pure parts, and where a quarantined video is held.
+- `test/`: 513 examples. `AuditSpec.hs` is the sixth pass's: subtitles read and judged, the audit's answers, the runtime verdicts. `DeskSpec.hs` is the desk's: marks, edit requests, tag edits' pure parts, and where a quarantined video is held.
 - `packages/filebort-desk/`: the desk's page (PureScript, Deku), with its own `default.nix`, `purs.nix`, `spago.yaml` and `spago.lock`.
 - `nix/module/filebort.nix`: the one module. It imports `music.nix` (`services.filebort.music`), `video.nix` (`services.filebort.video`) and `desk.nix` (`services.filebort.desk`), holds `services.filebort.package`, and puts the one `filebort` command on the PATH.
 - `.inference/filebort.allium`: the spec, the decisions, the plan, the test results. `.inference/filebort-music.allium`: the music half's spec. `.inference/filebort-desk.allium`: the desk's.

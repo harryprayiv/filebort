@@ -48,7 +48,7 @@ import Data.List (isInfixOf, isPrefixOf, nub, sort)
 import Data.Maybe (mapMaybe)
 import Data.Text qualified as T
 import Data.Time.Clock.POSIX (getPOSIXTime, utcTimeToPOSIXSeconds)
-import Filebort.Episode (Loose (..), LooseForm (..), looseEpisode, parseEpisodeName, seasonOfFolder)
+import Filebort.Episode (Loose (..), LooseForm (..), leadingPair, looseEpisode, parseEpisodeName, seasonOfFolder)
 import Filebort.Naming (basenameNoExt, isVideo)
 import Filebort.Release (tokenAsYear, tokenize)
 import Nixtune.Catalog.Child (capture)
@@ -82,7 +82,7 @@ classify least files
   | audio == 0 && video == 0 = IsNeither
   | audio > video = IsMusic
   | video < least = IsNeither
-  | any episodic videos || aRun = IsTv
+  | any episodic videos || aRun || paired = IsTv
   | otherwise = IsMovie
   where
     videos = [ f | f@(path, _) <- files, isVideo (T.pack path) ]
@@ -90,6 +90,10 @@ classify least files
     -- and with no season said, "[Group] Show - 03 [1080p]"
     -- (.inference/filebort.allium, SortSeesARun). "Part 3" is left
     -- out: it is how a movie in parts and a sequel are named too.
+    -- three or more that all begin "1-10 Title", no two the same
+    paired =
+      let refs = mapMaybe leadingPair [ basenameNoExt (last (T.splitOn "/" (T.pack path))) | (path, _) <- videos ]
+       in length videos >= 3 && length refs == length videos && length (nub refs) == length refs
     aRun =
       let names = [ basenameNoExt (last (T.splitOn "/" (T.pack path))) | (path, _) <- videos ]
           loose = mapMaybe looseEpisode names

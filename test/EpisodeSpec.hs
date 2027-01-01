@@ -88,6 +88,12 @@ spec = describe "reading a season and episode" $ do
       , "Ocean's 11 - 2001 - 1080p", "District.9.2009", "Step.Up.2.2008", "Series 7 The Contenders 2001", "Season of the Witch 2011", "S.W.A.T. 2003", "12 Angry Men (1957)"
       , "Saw 3D 2010", "Cars 3 - 2017", "Rocky - 4 - 1985", "Show.103.Title", "Show.1.03.Title", "Show.2024.03.15.Guest", "Show.E103"
       ]
+  -- Seen on blade, 2027-01-01: 44 files of one show named this way.
+  it "from a name that begins with its season and episode and a dash between" $ do
+    map leadingPair [ "1-10 Dickens of a Christmas", "2-03 A Friend in Deed.ia", "1-05 Swing Low Sweet Chariot Race (a", "12-101 Long Running" ] `shouldBe` map Just [ Ref 1 [ 10 ], Ref 2 [ 3 ], Ref 1 [ 5 ], Ref 12 [ 101 ] ]
+    map leadingPair [ "1-10", "Show 1-10 Title", "1-1 Title", "2001-03 Title", "1-2003 Title", "0-10 Title", "9 - 11 Title", "a-10 Title", "1-10-12 Title" ] `shouldBe` replicate 9 Nothing
+    -- and it is no season and episode to the sorter's reading of one name
+    parseEpisodeName "9-11 The Day" `shouldBe` Nothing
   it "from a name with an episode and no season, and says how it read it" $ do
     let is name eps form title = looseEpisode name `shouldBe` Just (Loose title eps form)
     is "Show - 03" [ 3 ] ByDash (Just "Show")

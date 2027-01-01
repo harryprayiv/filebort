@@ -132,6 +132,11 @@ spec = do
     it "leaves the names kid3 writes, and names of fields not asked for" $ do
       staleIn [ "TITLE", "title", "album_artist", "TDOR", "track", "disc", "GENRE" ] fields `shouldBe` []
       staleIn [ "ALBUM ARTIST" ] [ Genre ] `shouldBe` []
+    it "counts the values a field has beyond its first, which are taken out before it is set" $ do
+      let listed = "TAG:TITLE=Waterlogged (skit)\nTAG:GENRE=Experimental Hip-Hop;Experimental Hip Hop\nTAG:ARTIST=A;B;C\nTAG:album_artist=JJ DOOM\nTAG:DATE=2012\n"
+      map (spare listed) [ Genre, Artist, AlbumArtist, Title, Date, Composer ] `shouldBe` [ 1, 2, 0, 0, 0, 0 ]
+      spare "" Genre `shouldBe` 0
+      spare ("TAG:GENRE=" <> B.replicate 50 ';') Genre `shouldBe` 20
     it "works on a copy beside the file, hidden, ending as the file does" $ do
       hiddenBeside "/srv/music/A/B (1959)/01 x.flac" `shouldBe` "/srv/music/A/B (1959)/.filebort-edit-01 x.flac"
       hiddenBeside "x.mp3" `shouldBe` ".filebort-edit-x.mp3"

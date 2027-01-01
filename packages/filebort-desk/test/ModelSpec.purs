@@ -11,7 +11,7 @@ import Data.Array as Data.Array
 import Data.Either (Either(..))
 import Data.Foldable (foldl)
 import Data.Maybe (Maybe(..))
-import Data.Tuple (fst, snd)
+import Data.Tuple (Tuple(..), fst, snd)
 import Desk.Model (Action(..), Choice(..), Cmd(..), Col(..), Host(..), Pane(..), Sheet(..), State, Tab(..), initial, listKeys, marksOf, shared, update, windowFor)
 import Desk.Wire (Rows, parse, render)
 import Effect (Effect)
@@ -223,4 +223,45 @@ main = do
     )
   check "and only then is it moved" (asked (snd (update TakeOut dry)) == [ "POST video/v1/quarantine mark\t3\n" ])
   check "with no question on show nothing is moved" (asked (snd (update TakeOut review)) == [])
+
+  -- A title's subtitles and pictures, in its file's view.
+  let
+    kept =
+      "file\t4\tmovie\tNo Runtime (2010).mkv\tNo Runtime (2010)\t/lib/No Runtime (2010)/No Runtime (2010).mkv\tlibrary\tNo Runtime\t2010\t5000\t1080\th264\t99\n"
+        <> "movie\t9004\tNo Runtime\t2010\tnfo\t100\n"
+        <> "sub\tinside\ten\ta stream of the video\t\t\n"
+        <> "sub\tloose\tes\tSubs/3_Spanish.srt\t/lib/No Runtime (2010)/Subs/3_Spanish.srt\ta player does not look for it under this name\n"
+        <> "sub\twrong\tth\tNo Runtime (2010).th.srt\t/lib/No Runtime (2010)/No Runtime (2010).th.srt\tits words are en\n"
+        <> "art\tposter\t1\nart\tfanart\t0\nart\tlogo\t0\n"
+        <> "want\ten\nwant\tes\nwant\tth\n"
+    cared = after [ OpenFile "4", GotFile "4" (desk kept) ] able
+    file4 = cared.detail >>= _.file
+  check "a file's view has its subtitles, its title's pictures and the languages wanted"
+    ( map (\f -> map _.kind f.subs) file4 == Just [ "inside", "loose", "wrong" ]
+        && map (\f -> map _.lang f.subs) file4 == Just [ "en", "es", "th" ]
+        && map (\f -> map _.there f.pics) file4 == Just [ true, false, false ]
+        && map _.wants file4 == Just [ "en", "es", "th" ]
+    )
+  check "naming a subtitle for a language says which file, which subtitle and which language"
+    (asked (snd (update (SubName "/lib/No Runtime (2010)/Subs/3_Spanish.srt" "es") cared)) == [ "POST video/v1/sub-name file\t4\npath\t/lib/No Runtime (2010)/Subs/3_Spanish.srt\nlang\tes\n" ])
+  check "putting a subtitle aside says which"
+    (asked (snd (update (SubOut "/lib/No Runtime (2010)/No Runtime (2010).th.srt") cared)) == [ "POST video/v1/sub-out file\t4\npath\t/lib/No Runtime (2010)/No Runtime (2010).th.srt\n" ])
+  check "asking subdl gives a line for each language" (asked (snd (update (SubFetch [ "es", "th" ]) cared)) == [ "POST video/v1/sub-fetch file\t4\nlang\tes\nlang\tth\n" ])
+  check "asking subdl for no language asks nothing" (asked (snd (update (SubFetch []) cared)) == [])
+  let answer7 = update (Told "Named." (desk "  movie tt1  th  No Runtime\n    SUB th -> /lib/x.th.srt\n")) cared
+  check "what the desk answers is said as it came, and the file is looked at again"
+    ((fst answer7).said == "movie tt1  th  No Runtime  \x00b7  SUB th -> /lib/x.th.srt" && Data.Array.elem "POST video/v1/file file\t4\n" (asked (snd answer7)))
+  check "an answer with nothing in it says what was done" ((fst (update (Told "Named." (desk "")) cared)).said == "Named.")
+  check "a refusal is said as one" ((fst (update (Told "Named." (Left "400: that is not a subtitle of this video")) cared)).said /= "Named.")
+  check "asking for TMDB's pictures says which file and which kind" (asked (snd (update (ArtOffers "poster") cared)) == [ "POST video/v1/art-offers file\t4\nkind\tposter\n" ])
+  let offered = fst (update (GotOffers "4" "poster" (desk "/a.jpg\t2000\t3000\ten\n/b.jpg\t1000\t1500\t\n")) cared)
+  check "TMDB's pictures are shown for choosing"
+    (map (\d -> Tuple d.offerKind (map _.path d.offers)) offered.detail == Just (Tuple "poster" [ "/a.jpg", "/b.jpg" ]) && offered.rev.detail /= cared.rev.detail)
+  check "pictures for another file that was open are dropped" ((fst (update (GotOffers "9" "poster" (desk "/a.jpg\t1\t1\t\n")) cared)).detail == cared.detail)
+  check "asking again for the kind on show puts them away" (map _.offerKind (fst (update (ArtOffers "poster") offered)).detail == Just "" && asked (snd (update (ArtOffers "poster") offered)) == [])
+  let chose = update (ArtSet "poster" "/a.jpg") offered
+  check "choosing one says which file, kind and picture, and puts the rest away"
+    (asked (snd chose) == [ "POST video/v1/art-set file\t4\nkind\tposter\npath\t/a.jpg\n" ] && map _.offers (fst chose).detail == Just [])
+  check "a file is sent through the renamer again by its id alone" (asked (snd (update Again cared)) == [ "POST video/v1/again file\t4\n" ])
+  check "none of these is asked with no file on show" (asked (snd (update Again both)) == [] && asked (snd (update (SubFetch [ "en" ]) both)) == [] && asked (snd (update (ArtOffers "poster") both)) == [])
   log "filebort-desk: Model cases passed"

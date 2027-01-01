@@ -161,9 +161,12 @@ resolveEpisode api fileName fullPath hint = case refData of
     -- a season and its episodes, or the episodes alone
     refData = case parseEpisodeName name of
       Just p -> Just (Right (ref p), titlePrefix p)
-      Nothing -> case refFromFolders folders name of
-        Just r -> Just (Right r, looseEpisode name >>= lTitle)
-        Nothing -> (\l -> (Left (lEpisodes l), lTitle l)) <$> looseEpisode name
+      Nothing -> case leadingPair name of
+        -- "1-10 Title": the show is the folder's
+        Just r -> Just (Right r, Nothing)
+        Nothing -> case refFromFolders folders name of
+          Just r -> Just (Right r, looseEpisode name >>= lTitle)
+          Nothing -> (\l -> (Left (lEpisodes l), lTitle l)) <$> looseEpisode name
     direct = case sTmdb hint of
       Just ident -> Just (ident, 100, "nfo_id")
       Nothing -> (\ident -> (ident, 100, "folder_tag")) <$> tmdbTagFromFolders folders

@@ -34,6 +34,9 @@ module Filebort.Stages
   , assignEpisode
   , assignShow
   , sayMovie
+  , Match (..)
+  , matchOf
+  , again
   , requeued
   , sidecars
   , placeable
@@ -282,6 +285,44 @@ sayMovie cfg store raw file tmdb = do
               cSay cfg ("[assign] file " <> show file <> " -> tmdb:" <> show tmdb <> " (manual, confidence 100)")
               pure (Right ())
 
+-- | What the database says a file is.
+data Match
+  = MovieIs !Int
+  | EpisodeIs !Int !Int ![Int]
+  -- ^ the show, the season and the episodes
+  deriving stock (Eq, Show)
+
+-- | A file's match: what resolve or a person said of it, and for a
+-- movie that was indexed where it lay, what its NFO says.
+matchOf :: Store -> Int -> IO (Maybe Match)
+matchOf store file = do
+  kind <- fmap (\(k, _, _, _) -> k) <$> Store.fileKind store file
+  if kind == Just "episode"
+    then do
+      rows <- Store.query store [ Store.n file ] "SELECT a.tmdb_show_id, a.season, a.episode FROM episode_associations a, _in WHERE a.file_id = c1::bigint ORDER BY a.season, a.episode"
+      pure $ case rows of
+        [ ident, season, _ ] : _ -> Just (EpisodeIs (Store.int ident) (Store.int season) [ Store.int e | [ _, _, e ] <- rows ])
+        _ -> Nothing
+    else do
+      rows <- Store.query store [ Store.n file ] "SELECT x.tmdb FROM (SELECT a.tmdb_id AS tmdb, 0 AS rank, a.confidence FROM associations a, _in WHERE a.file_id = c1::bigint UNION ALL SELECT (CASE WHEN lm.tmdb_id ~ '^[0-9]{1,9}$' THEN lm.tmdb_id::integer END), 1, 0 FROM library_movies lm JOIN files f ON f.crc32 = lm.crc32, _in WHERE f.file_id = c1::bigint) x WHERE x.tmdb IS NOT NULL ORDER BY x.rank, x.confidence DESC LIMIT 1"
+      pure $ case rows of
+        [ ident ] : _ -> Just (MovieIs (Store.int ident))
+        _ -> Nothing
+
+-- | Send a file through the renamer again as what it already is:
+-- `filebort again`, and the desk's /v1/again. It goes back to its
+-- queue with its match kept, and the next run names it by the formats
+-- in force, writes its NFO, takes its subtitles along and fetches the
+-- ones it lacks, moves it to the library and fetches its pictures.
+-- This is how a file uniDork placed picks up what uniDork left out.
+again :: Config -> Store -> Raw -> Int -> IO (Either String ())
+again cfg store raw file = do
+  match <- matchOf store file
+  case match of
+    Nothing -> pure (Left ("the database does not say which title file " <> show file <> " is; say it first"))
+    Just (MovieIs tmdb) -> sayMovie cfg store raw file tmdb
+    Just (EpisodeIs ident season eps) -> assignEpisode cfg store raw file ident season eps
+
 -- | Say by hand which episodes of which show a file is: `filebort
 -- tv-assign`, and the desk's /v1/assign-episode. The show and the
 -- season have to be ones TMDB knows, and every episode has to be in
@@ -474,7 +515,9 @@ renameOne dry cfg store intake source folder base p before after = do
         st <- statOf path
         forM_ st $ \(mtime, _) -> effectiveMtime path mtime >>= \eff -> Store.upsertProbeCache store path eff p
         Store.deleteProbeCache store (T.pack source)
-      harvest nameBase = if sourceFolder == intake then pure [] else either (const []) id <$> tryIO (harvestLocal (cSay cfg) (cSubLangs cfg) sourceFolder folder nameBase)
+      -- In the queue's own top a video has only the subtitles named
+      -- for it; in a download's folder, LocalSubs.own says which.
+      harvest nameBase = either (const []) id <$> tryIO (harvestLocal (cSay cfg) (cSubLangs cfg) (sourceFolder == intake) source folder nameBase)
   tagged <- crcTagged folder (pCrc p)
   same <- firstOfSize folder (pSize p) tagged
   sourceThere <- doesFileExist source

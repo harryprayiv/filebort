@@ -20,6 +20,7 @@ module Filebort.Episode
   , Loose (..)
   , LooseForm (..)
   , looseEpisode
+  , leadingPair
   , eTokenEpisodes
   , parseEpisodeName
   , bareEpisode
@@ -258,6 +259,19 @@ titleBefore i raw = if T.null title then Nothing else Just title
         _ : rest -> ungrouped rest
         [] -> ts
       _ -> ts
+
+-- | A name that begins with its season and episode with a dash
+-- between and says no more of it: "1-10 Dickens of a Christmas",
+-- "2-03 A Friend in Deed". One or two digits, a dash, two or three
+-- digits, as the first thing in the name.
+--
+-- It is read only for a file already in the TV queue, and by the
+-- sorter only for three or more files that all begin so: by itself
+-- "9-11" at the front of a name is as often a date or a title.
+leadingPair :: Text -> Maybe Ref
+leadingPair name = case tokenize name of
+  first : _ : _ | [ a, b ] <- T.splitOn "-" first, T.length a <= 2, T.length b >= 2, T.length b <= 3, Just s <- natOf a, Just e <- natOf b, s >= 1, e >= 1 -> Just (Ref s [ e ])
+  _ -> Nothing
 
 -- | How a name with no season in it gives its episode.
 data LooseForm

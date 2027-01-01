@@ -267,6 +267,27 @@ rule EditNeverTrustsItsTool {
     -- ("TRACK NUMBER"). The read-back decides for such a file.
 }
 
+rule EditLeavesOneValue {
+    -- Seen on blade 2027-01-01: 23 FLACs of one album were each refused with "the file
+    -- did not read back with the new genre: it says "Experimental Hip-Hop;Experimental
+    -- Hip Hop"". Each held GENRE twice, as Picard writes two genres. kid3's `set genre`
+    -- changes the first value and leaves the rest, so the file could never read back as
+    -- the one value asked for. EditNeverTrustsItsTool did what it is for: no file was
+    -- changed.
+    when: an edit sets a field the file holds more than one value of
+    ensures: every value after the first is taken out before the field is set (kid3's
+             "genre[1]" set to nothing, once for each), so the value asked for is the only
+             one left and the file reads back as asked
+    ensures: how many there are is counted from ffprobe's listing, where they show as one
+             value with semicolons between; a semicolon inside one value asks for a removal
+             that finds nothing
+    -- Tried 2027-01-01 with kid3-cli 3.9.5 and TagEdit.edit itself: a FLAC with the two
+    -- GENRE comments above took "Experimental Hip-Hop" and read back with that alone; one
+    -- with three ARTIST comments took one artist and a genre in one edit; a file with one
+    -- genre took "Jazz; Fusion" and then "Jazz". The sound's id was the same each time.
+    -- NOT TRIED: an Ogg or Opus file with a field twice; they hold comments as FLAC does.
+}
+
 rule EditIsPutBack {
     when: POST /v1/undo with a batch's number
     ensures: a new batch that asks, for every edit the old one applied and that changed something,
@@ -679,6 +700,54 @@ rule PageShowsOneFile {
              not by opening it
 }
 
+rule TitleSubtitlesAreSeenTo {
+    -- Asked for on 2027-01-01: "a way to edit the subtitles and artwork associated with
+    -- each title".
+    when: a file that is somewhere is shown (the video desk's /v1/file)
+    ensures: every subtitle it has is listed: each stream inside it, and each file of its
+             own (filebort.allium, LocalSubtitles), with its language, whether a player
+             finds it (beside it, under another name, language not told, forced) or what
+             is wrong with it for its language (SubtitleRead)
+    ensures: one of its own files can be named for a language (/v1/sub-name): it is renamed
+             "base.LANG.ext" beside the video, and a name that is taken is refused
+    ensures: one can be put aside (/v1/sub-out): renamed with ".wrong" after its name, which
+             no player reads. Nothing is deleted.
+    ensures: subdl can be asked for a language now (/v1/sub-fetch), each file it has read
+             against the video before it is kept; what was said comes back line by line
+    ensures: a path that is not one of the video's own subtitles is refused
+    -- Tried 2027-01-01 against the real desk on the test library, by request and in
+    -- headless Chrome: a movie's three files listed with their kinds; "Thai.srt" named
+    -- th from the page and listed as beside it; one put aside; another film's subtitle
+    -- and /etc/passwd refused; subdl asked for an episode, whose one offer was for
+    -- another length and was not kept.
+}
+
+rule TitlePicturesAreSeenTo {
+    when: a file that is somewhere is shown
+    ensures: its title's poster, fanart and logo are shown where its folder has them
+             (/v1/art/ID/KIND): a movie's own folder, and for an episode its show's
+    ensures: TMDB's pictures of a kind can be asked for (/v1/art-offers) and one chosen
+             (/v1/art-set): it is fetched and kept as poster.jpg, fanart.jpg or
+             clearlogo.png. The picture that was there is moved into ".filebort-art" in
+             the same folder, under the time and its name, and is not deleted.
+    ensures: a logo is one of TMDB's PNGs, since that is the file it is kept as
+    ensures: only a picture's path at TMDB is taken, and only those three kinds
+    -- Tried 2027-01-01 with a stand-in for TMDB: the offers of each kind listed; a poster
+    -- chosen from the page replaced the one there, which was found in .filebort-art; the
+    -- new one was served and drawn; "/../../etc/x.jpg", a kind "banner" and a picture
+    -- TMDB does not have were each refused.
+    -- NOT BUILT: a banner (fanart.tv's, not TMDB's), a picture uploaded from the person's
+    -- own machine, and putting the old picture back from the page.
+    -- NOT TRIED: TMDB itself, and Kodi's own cache of a picture it has already read.
+}
+
+rule TitleIsSentBack {
+    when: "Send it through the renamer again" on a file that is not waiting (/v1/again)
+    ensures: filebort.allium's Again, for that file, and what it left behind is seen to as
+             for any file said again (AnyFileCanBeSaidAgain)
+    ensures: a refusal is said as it came
+}
+
 rule PageDrawsOnlyWhatIsSeen {
     -- The owner, 2027-01-01 00:15: "make this web app WAY more
     -- responsive and dynamic. Take influence from the optimizations in
@@ -804,7 +873,7 @@ rule PageIsOnlyItsModel {
     ensures: a reply to a list asked for before the list was asked for again is dropped
     ensures: test/ModelSpec.purs tries update's rules under node in the build, and a case that
              fails stops the build
-    -- 71 cases on 2027-01-01, compiled with purs 0.15.16 from
+    -- 86 cases on 2027-01-01, compiled with purs 0.15.16 from
     -- the 82 packages spago.lock names and no others.
 }
 

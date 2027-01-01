@@ -737,6 +737,15 @@ rule EpisodeForms {
     --   "Chernobyl.S01-E05.mkv"                         ->  S01E05
     --   "Severance - 03.mkv"                            ->  unresolved, two seasons, with the
     --                                                       tv-assign command to say it
+    ensures: a name that begins with its season and episode and a dash between, "1-10 Dickens
+             of a Christmas", is that season and episode for a file in the TV queue
+             (Episode.leadingPair): one or two digits, a dash, two or three digits, first in
+             the name, with more of the name after it. The show is the folder's.
+    -- Seen on blade 2027-01-01, in the first run of the forms above: 44 files of one
+    -- show named this way were still "no SxxEyy". The sorter takes three or more files
+    -- that all begin so, no two alike, for TV; one file beginning "9-11" stays a movie.
+    -- Two files there are one episode twice ("1-10 Title.mp4", "1-10 Title.ia.mp4"):
+    -- both are named and both land in the season's folder, each under its own checksum.
     -- NOT READ, each for a reason:
     --   "Show.103.Title"       three digits with no season folder: it is also a title's number
     --   "Show.1.03.Title", "Show.#1.3", "Show 1-03", "Show.S01.03"
@@ -817,9 +826,8 @@ rule Rename {
         a conflict: nothing is touched
         the source gone: its row is retired to stage 'missing', if the intake is there at all
         else: the folder is made, the NFO written (movie.nfo; tvshow.nfo if the show has none,
-              and the episode's), the video moved by rename(2), the subtitles beside it or in
-              subs/, subtitles/ or sub/ moved along as base.LANG.ext or base.und.ext,
-              and the row set to stage 'buffer' with its new path
+              and the episode's), the video moved by rename(2), its own subtitles moved
+              along (LocalSubtitles), and the row set to stage 'buffer' with its new path
     ensures: with --dry-run no file is created, moved or deleted
 }
 
@@ -852,6 +860,42 @@ rule Subtitles {
     -- one saved, where uniDork saved the first it was given. Tried through the real
     -- movie-rename with the stand-in: the file for a longer cut was passed over and the
     -- next one saved.
+}
+
+rule LocalSubtitles {
+    -- DIFFERS from uniDork's Subs.harvestLocal in three ways. Asked for on 2027-01-01:
+    -- "filebort tends to see .srt files in the folder of the movie or tv show and ignore
+    -- them then it scrapes for one. This is obviously wrong since the sub that comes with
+    -- the movie will most of the time be matched to the content."
+    -- What the code did, by reading it: a subtitle whose name held none of the wanted
+    -- languages was moved as "base.und.ext" and counted for no language, so the language
+    -- was then fetched; and every subtitle in a download's folder went to whichever video
+    -- was renamed first, so a season's first episode got every episode's subtitles.
+    when: a video is renamed
+    ensures: the subtitles looked at are the files in its folder, in that folder's subs,
+             subtitles or sub, and in the folders one below those
+    ensures: one is the video's OWN when the video is the only one in the folder; or its name
+             begins with the video's; or it is in a subs folder under the video's name; or
+             its name has the video's season and episode. In the queue's own top, only the
+             ones whose name begins with the video's.
+    ensures: an episode alone in a folder has every subtitle there only when the folder is
+             named for that episode: the last episode left in a season's folder is alone too
+    ensures: its language is what its name says: any language known here, wanted or not,
+             read after the video's name, or anywhere in a name in a subs folder
+             ("2_English.srt"), or in the name's last two words. A two-letter code counts
+             only in those last two words: "It.2017.srt" is not Italian.
+    ensures: a name that says no language is settled by the file's words (SubtitleRead);
+             with neither, the subtitle is "base.und.ext" as before
+    ensures: one of a wanted language is moved to "base.LANG.ext" and the language is not
+             fetched; a forced one to "base.LANG.forced.ext", which covers no language;
+             one of a language that is not wanted stays where it is
+    -- Tried 2027-01-01 through the real stages: a movie's download with "Name.srt" of
+    -- English words, "Subs/3_Spanish.srt", "Subs/9_French.srt" and a forced file gave
+    -- en, es and en.forced beside the movie, left the French, and subdl was asked for
+    -- Thai alone. A season's folder with "S01E01.srt" and "Subs/<S01E02's name>/
+    -- 2_English.srt" and "5_Spanish.srt" gave each episode its own.
+    -- NOT DONE: a subtitle that came with the video is not read against the video's
+    -- length. The audit does that afterwards.
 }
 
 rule SubtitleRead {
@@ -888,11 +932,17 @@ rule SubtitleAudit {
     ensures: for each language of FILEBORT_TUNE_SUB_LANGS it is one of
                  inside    the video carries a subtitle stream tagged with the language
                  beside    a file "base.LANG.*" is beside it and is not WRONG
-                 wrong     one is beside it and is WRONG, with why
-                 missing   neither
+                 loose     a subtitle of the language that is not WRONG is the video's own
+                           (LocalSubtitles) and a player will not find it: it is in a subs
+                           folder, or under another name, or its name says no language and
+                           its words are the language ("base.und.srt", "base.srt")
+                 wrong     one is named for the language and is WRONG, with why
+                 missing   none of these
     ensures: a file named as forced ("base.en.forced.srt") is no subtitle of the whole video
-             and is not counted; a file that names no language ("base.srt") counts for the
-             language its words are
+             and is not counted
+    ensures: `filebort subs-adopt [--dry-run]` renames each loose one to "base.LANG.ext"
+             beside its video and does nothing else; a name that is taken is left.
+             subs-fetch does not ask subdl for a language that is loose.
     ensures: the answers replace the file's rows in subtitle_audit, so the table is the
              library as last looked at; a file no longer in the library loses its rows
     ensures: the count of each answer is said for movies and for TV, and the first --show=N
@@ -904,6 +954,13 @@ rule SubtitleAudit {
     -- ".en.srt" of Spanish words, one of 5 cues and one empty (each wrong, with that
     -- reason); a file with no language in its name and English words (beside for en); a
     -- forced file (not counted). Every answer was the one expected.
+    -- ("loose" was added after that run, which had called a file with no language in its
+    -- name "beside". Tried again: "Subs/2_English.srt", "Spanish.srt" and "base.srt" were
+    -- loose, subs-adopt --dry-run named the three renames, subs-adopt made them, and the
+    -- audit after it had none loose.)
+    -- ON BLADE, 2027-01-01, before "loose": movies 7233 inside, 247 beside, 8 wrong,
+    -- 13728 missing; TV 5415 inside, 46 beside, 2 wrong, 26409 missing; 20 files the
+    -- database has in the library were not there.
 }
 
 rule SubtitleFetch {
@@ -940,9 +997,32 @@ rule SubtitleFetch {
     -- --replace-wrong five wrong files were renamed ".wrong" and replaced, and one with
     -- nothing right on offer was left as it was; a refusal stopped the run; a second run
     -- straight after asked nothing.
-    -- NOT TRIED against subdl itself: the sandbox cannot reach it. The requests and the
-    -- shape of its answers are written from https://subdl.com/api-doc as read on
-    -- 2027-01-01.
+    -- ON BLADE against subdl itself, 2027-01-01, --limit=5: five movies asked about by
+    -- IMDB id, one Spanish subtitle found, read against its video and written; the rest
+    -- "subdl has none". So the movie request, the answer's shape and the download are
+    -- right. The request for an episode has not met subdl yet.
+    ensures: `filebort subs-fetch` for one file is the desk's /v1/sub-fetch
+             (SubAudit.fetchFile): no audit is needed, nothing waits thirty days, and a
+             subtitle of that name already there is put aside as ".wrong" once a good one
+             is in hand
+}
+
+rule Again {
+    -- NOT uniDork's. Asked for on 2027-01-01: "a way to send a title back through the
+    -- queue to pick up all of the stuff that unidork missed".
+    when: `filebort again FILE_ID...`, or the desk's /v1/again
+    ensures: each file goes back to its queue as what the database already says it is
+             (Stages.matchOf: what resolve or a person said; for a movie indexed where it
+             lay, its NFO's TMDB id), by the same road as a file said by hand
+             (AnyFileCanBeSaidAgain in filebort-desk.allium)
+    ensures: the next run names it by the formats in force, writes its NFO, takes its own
+             subtitles along, fetches the ones it lacks, moves it to the library, and the
+             artwork stage fetches its pictures
+    ensures: a file the database has no title for is refused and said
+    -- Tried 2027-01-01 on the test library: a movie folder named before the formats,
+    -- "Other Film (2005) ~BBBBBBB1", went to the queue with its two subtitles and came
+    -- back as "Other Film (2005) [0.0 GB.SD.x264.8b.66min] ~434CFB53" with them; an
+    -- episode went and came back with its two.
 }
 
 rule RuntimeAudit {
@@ -978,6 +1058,13 @@ rule RuntimeAudit {
     -- told from its name, and parts are found by their lengths alone.
     ensures: copies at 29.97 frames a second or more that belong to a movie with several
              copies are counted and said: they are the ones the versions stage labels wrong
+    -- ON BLADE, 2027-01-01: 7132 folders; 6221 fit, 0 a named cut, 31 a part, 317
+    -- short, 543 long, 20 unknown; 41 fast copies in a movie with several copies. What
+    -- the first thirty show: the long ones are cuts nobody named, since the names are
+    -- gone (Apocalypse Now 182 and 196 against 147, The Fellowship of the Ring 208 and
+    -- 228 against 179, Donnie Darko 134 against 114, Gladiator 171 against 155); K-PAX
+    -- is two halves of 60 that fit 120; The Godfather at 100 against 175 is flagged as
+    -- maybe a part.
     ensures: the counts are said, and the first --show=N (30) that do not fit
     -- Tried 2027-01-01 on the library made for the subtitle audit: two-hour copies at 2,
     -- 25 (115 minutes, sped up) and 30 frames a second fit; two copies of 59 and 61

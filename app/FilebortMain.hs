@@ -76,10 +76,15 @@ usage =
     , "    movie-reconcile  tv-reconcile     probe the buffer again, after changing it by hand"
     , "    tv-probe  tv-resolve  tv-identify  tv-rename [--dry-run]  tv-move [FOLDER] [--dry-run]"
     , "    movie-subs [--dry-run]    fetch the subtitles buffer movies lack, from subdl"
+    , "    again FILE_ID...          send files through the renamer again as what they already are: each goes back to its queue"
+    , "                              with its match kept, and the next run names it by the formats in force, writes its NFO,"
+    , "                              takes its subtitles along, fetches the ones it lacks and its pictures"
     , "    subs-audit [--show=N]     every movie and episode in the library, for each language wanted: is a subtitle"
     , "                              inside the video, beside it, beside it and wrong (too few lines, ends well before"
     , "                              or after the video, words of another language), or missing. Writes the table"
     , "                              subtitle_audit and no file"
+    , "    subs-adopt [--dry-run]    rename each subtitle the audit found in its video's folder under another name"
+    , "                              (base.und.srt, English.srt, Subs/2_English.srt) to base.LANG.ext beside the video"
     , "    subs-fetch [--dry-run] [--limit=N] [--replace-wrong]"
     , "                              ask subdl for what the audit calls missing, movies and episodes, N files a run (50);"
     , "                              each subtitle is read against the video before it is kept. --replace-wrong also"
@@ -365,6 +370,8 @@ verb name rest = case name of
             )
               <$> key
         , VideoDesk.vFfmpeg = ffmpeg
+        , VideoDesk.vNet = net
+        , VideoDesk.vSubLangs = cSubLangs c
         }
   "status" -> withStore True (status putStrLn) >> putStrLn "=== backups ===" >> backup >>= maybe (putStrLn "  (FILEBORT_BACKUP_DIR is not set)") (backupList (putStrLn . ("  " <>)))
   "backup" -> backup >>= \case
@@ -378,6 +385,12 @@ verb name rest = case name of
   "movie-rename" -> staged (\c s -> net >>= \n -> renameMovies dry c s (fetchMissing n (cSay c)))
   "movie-subs" -> staged (\c s -> net >>= \n -> fixSubs dry c n s)
   "subs-audit" -> staged (\c s -> SubAudit.audit c s (flagged "--show=" 20))
+  "again" -> case mapM readNat (filter ((/= "-") . take 1) rest) of
+    Just files@(_ : _) -> staged $ \c s -> do
+      raw <- tmdb
+      forM_ files $ \f -> again c s raw f >>= either (\why -> putStrLn ("[again] " <> show f <> ": " <> why)) (\() -> putStrLn ("[again] " <> show f <> ": sent back to its queue; the next run names it"))
+    _ -> failed "usage: filebort again FILE_ID..., each a number"
+  "subs-adopt" -> staged (SubAudit.adopt dry)
   "subs-fetch" -> staged (\c s -> net >>= \n -> SubAudit.fetch dry ("--replace-wrong" `elem` rest) c n s (flagged "--limit=" 50))
   "movie-runtimes" -> staged (\c s -> auditRuntimes c s (flagged "--show=" 30))
   "movie-index" -> staged (\c s -> roots c folder >>= indexLibrary ("--force" `elem` rest) c s)

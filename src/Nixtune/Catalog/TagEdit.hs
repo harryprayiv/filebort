@@ -56,6 +56,7 @@ module Nixtune.Catalog.TagEdit
   , fieldWord
   , readField
   , kid3Name
+  , spare
   , readAs
   , writable
   , clean
@@ -209,6 +210,23 @@ staleIn have asked = nub [ h | h <- have, f <- asked, normal (B.pack h) `elem` r
     -- frame's for an MP3's original date.
     written = [ "title", "artist", "album_artist", "album", "date", "originaldate", "tdor", "genre", "disc", "track", "composer" ]
 
+-- | How many values a field has beyond its first, from what ffprobe
+-- lists of the file ("TAG:NAME=value" lines).
+--
+-- A FLAC, Ogg or Opus file can hold one name several times: Picard
+-- writes two genres as two GENRE comments. ffprobe shows them as one
+-- value with semicolons between, "Experimental Hip-Hop;Experimental
+-- Hip Hop". kid3's `set genre` changes the first and leaves the rest,
+-- so the file read back as "New;Experimental Hip Hop" and the edit
+-- was refused (seen on 23 files of one album, 2027-01-01). kid3 names
+-- the second value "genre[1]", and setting that to nothing removes
+-- it; asked of a file with no second value it does nothing.
+--
+-- A semicolon inside one value counts too, which asks for a removal
+-- that finds nothing to remove. At most twenty.
+spare :: ByteString -> Field -> Int
+spare listed f = min 20 (maximum (0 : [ B.count ';' value | row <- B.lines listed, Just rest <- [ B.stripPrefix "TAG:" row ], let (name, eq) = B.break (== '=') rest, normal name `elem` readAs f, let value = B.drop 1 eq ]))
+
 -- | The name an edit's copy has: beside the file, hidden, and ending
 -- as the file does, since kid3 goes by the ending.
 hiddenBeside :: FilePath -> FilePath
@@ -257,9 +275,13 @@ edit kid3 tools path audio asked
     written tmp = do
       listed <- capture 60 (ffprobe tools) [ "-v", "error", "-threads", "1", "-show_entries", "format_tags:stream_tags", "-of", "default=nw=1", "-i", tmp ] ""
       let stale = staleIn (either (const []) namesIn listed) (map fst asked)
+          -- A field with more than one value (see `spare`): every
+          -- value after the first is taken out, so the one that is
+          -- set is the only one left.
+          others = [ request (kid3Name f <> "[1]") "" | (f, _) <- asked, _ <- [ 1 .. spare (either (const "") id listed) f ] ]
       -- In a run of their own: asked for together with the new values,
       -- kid3 kept the old name and dropped the new value.
-      removed <- if null stale then pure (Right "") else run tmp [ request name "" | name <- stale ]
+      removed <- if null stale && null others then pure (Right "") else run tmp ([ request name "" | name <- stale ] <> others)
       set <- run tmp [ request (kid3Name f) v | (f, v) <- asked ]
       case (removed, set) of
         (Left e, _) -> pure (Left ("kid3-cli: " <> e))

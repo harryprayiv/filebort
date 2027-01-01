@@ -230,6 +230,9 @@ spec = describe "planning a rename" $ do
     part `shouldBe` EpisodeResolved 87108 (Job "Chernobyl" (Just 2019) 1 [ (2, "Please Remain Calm") ]) 40 "title_year"
     several <- resolveEpisode (tmdb asked) "Severance - 03.mkv" "/q/Severance - 03.mkv" none
     several `shouldBe` SeasonUnknown 95396 "Severance" [ 3 ] 2
+    -- "1-10 Title" under a show's folder: season 1 episode 10, were there one
+    paired <- resolveEpisode (tmdb asked) "2-03 Who Is Alive.mp4" "/q/Severance/2-03 Who Is Alive.mp4" (ShowHint (Just "Severance") Nothing Nothing Nothing)
+    paired `shouldBe` EpisodeResolved 95396 (Job "Severance" (Just 2022) 2 [ (3, "Who Is Alive?") ]) 40 "title_year"
     -- a season's folder still says the season
     inFolder <- resolveEpisode (tmdb asked) "Severance - 03.mkv" "/q/Severance/Season 2/Severance - 03.mkv" none
     inFolder `shouldBe` EpisodeResolved 95396 (Job "Severance" (Just 2022) 2 [ (3, "Who Is Alive?") ]) 40 "title_year"
@@ -240,6 +243,9 @@ spec = describe "planning a rename" $ do
     classify 50000000 (big [ "[Group] Show - 01 [1080p].mkv", "[Group] Show - 02 [1080p].mkv", "[Group] Show - 03 [1080p].mkv" ]) `shouldBe` IsTv
     classify 50000000 (big [ "Doc.1of3.mkv", "Doc.2of3.mkv", "Doc.3of3.mkv" ]) `shouldBe` IsTv
     classify 50000000 (big [ "Show [1x01].mkv" ]) `shouldBe` IsTv
+    classify 50000000 (big [ "1-10 Dickens of a Christmas.mp4", "1-11 Gone Fishin'.mp4", "2-03 A Friend in Deed.mp4" ]) `shouldBe` IsTv
+    classify 50000000 (big [ "9-11 The Day.mkv" ]) `shouldBe` IsMovie
+    classify 50000000 (big [ "1-10 A.mp4", "1-10 A.ia.mp4", "1-11 B.mp4" ]) `shouldBe` IsMovie
     classify 50000000 (big [ "Show - 01.mkv", "Show - 02.mkv" ]) `shouldBe` IsMovie
     classify 50000000 (big [ "Epic.Part.1.mkv", "Epic.Part.2.mkv", "Epic.Part.3.mkv" ]) `shouldBe` IsMovie
     classify 50000000 (big [ "Rocky - 1 - 1976.mkv", "Rocky - 2 - 1979.mkv", "Rocky - 3 - 1982.mkv" ]) `shouldBe` IsMovie

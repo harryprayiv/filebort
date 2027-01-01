@@ -656,6 +656,7 @@ app push focused states = Deku.do
                             [ h "input" [ at "type" "text", at "class" "number", at "placeholder" "minutes or m:ss", at "value" d.at, on "input" (typing TypeAt), on "keydown" (entered AddStill) ] []
                             , button "btn" AddStill "Show that moment"
                             ]
+                      , careOf s d f
                       , identify s d f
                       ]
               )
@@ -665,6 +666,76 @@ app push focused states = Deku.do
                 h "button" [ at "class" "bigstill", at "type" "button", at "title" "Close", on "click" \_ -> push (Enlarge Nothing) ]
                   [ h "img" [ at "src" ("video/v1/still/" <> id <> "/" <> show point <> "/big"), at "alt" "" ] [] ]
           ]
+
+    -- A title's subtitles and pictures, and the way back through the
+    -- renamer. Only for a file that is somewhere: the desk lists
+    -- neither for one that is gone.
+    careOf :: State -> Detail -> FileInfo -> Nut
+    careOf s d f =
+      if null f.pics then blank
+      else
+        h "div" [ at "class" "care" ]
+          [ h "h3" [] [ text_ "Subtitles" ]
+          , if null f.subs then h "p" [ at "class" "hint" ] [ text_ "None inside the video and none in its folder." ]
+            else
+              h "ul" [ at "class" "subs" ]
+                ( f.subs <#> \b ->
+                    h "li" []
+                      [ h "div" []
+                          [ h "span" [ at "class" ("badge sub-" <> b.kind) ] [ text_ (subSaid b.kind) ]
+                          , h "b" [] [ text_ (if b.lang == "" then "?" else b.lang) ]
+                          , h "span" [ at "class" "subname" ] [ text_ b.name ]
+                          , if b.note == "" then blank else h "small" [] [ text_ b.note ]
+                          ]
+                      , if b.path == "" then blank
+                        else
+                          h "p" [ at "class" "acts" ]
+                            ( (filter (\l -> not (b.kind == "beside" && b.lang == l)) f.wants <#> \l -> button "btn quiet" (SubName b.path l) ("Name it " <> l))
+                                <> [ button "btn warn" (SubOut b.path) "Put aside" ]
+                            )
+                      ]
+                )
+          , h "p" [ at "class" "acts" ]
+              ( [ h "span" [ at "class" "hint" ] [ text_ "Ask subdl for:" ] ]
+                  <> (f.wants <#> \l -> button (if covered f l then "btn quiet" else "btn") (SubFetch [ l ]) (if covered f l then l <> " again" else l))
+                  <> (if null (lacking f) then [] else [ button "btn go" (SubFetch (lacking f)) "All it lacks" ])
+              )
+          , h "h3" [] [ text_ "Pictures" ]
+          , h "div" [ at "class" "pics" ]
+              ( f.pics <#> \p ->
+                  h "div" [ at "class" ("pic pic-" <> p.kind) ]
+                    [ if p.there then h "img" [ at "src" ("video/v1/art/" <> d.id <> "/" <> p.kind <> "?" <> show s.rev.detail), at "alt" p.kind, at "loading" "lazy" ] []
+                      else h "span" [ at "class" "nopic" ] [ text_ ("no " <> p.kind) ]
+                    , button (if d.offerKind == p.kind then "btn go" else "btn") (ArtOffers p.kind) (if d.offerKind == p.kind then "Close" else (if p.there then "Change the " else "Choose a ") <> p.kind <> "\x2026")
+                    ]
+              )
+          , if d.offerKind == "" then blank
+            else if null d.offers then h "p" [ at "class" "hint" ] [ text_ ("TMDB has no " <> d.offerKind <> " for it.") ]
+            else
+              h "div" [ at "class" ("offers offers-" <> d.offerKind) ]
+                ( d.offers <#> \o ->
+                    h "button" [ at "class" "offer", at "type" "button", at "title" ("Use this " <> d.offerKind), on "click" \_ -> push (ArtSet d.offerKind o.path) ]
+                      [ h "img" [ at "src" ("https://image.tmdb.org/t/p/" <> (if d.offerKind == "poster" then "w185" else "w300") <> o.path), at "alt" "", at "loading" "lazy", at "referrerpolicy" "no-referrer" ] []
+                      , h "small" [] [ text_ (o.width <> "\x00d7" <> o.height <> (if o.lang == "" then "" else "  " <> o.lang)) ]
+                      ]
+                )
+          , if f.stage == "staging" then blank
+            else
+              h "p" [ at "class" "acts" ]
+                [ button "btn" Again "Send it through the renamer again"
+                , h "span" [ at "class" "hint" ] [ text_ "It goes back to its queue as what it is. The next run names it by the formats in force, writes its NFO, takes its subtitles along and fetches what it lacks." ]
+                ]
+          ]
+      where
+      covered file l = isJust (find (\b -> b.lang == l && (b.kind == "inside" || b.kind == "beside")) file.subs)
+      lacking file = filter (\l -> not (isJust (find (\b -> b.lang == l && b.kind /= "wrong" && b.kind /= "forced") file.subs))) file.wants
+      subSaid = case _ of
+        "inside" -> "inside the video"
+        "beside" -> "beside it"
+        "loose" -> "under another name"
+        "wrong" -> "wrong"
+        "forced" -> "forced"
+        _ -> "language not told"
 
     wrongList :: Host -> Maybe Caps -> Array MarkRow -> Nut
     wrongList host door marks =

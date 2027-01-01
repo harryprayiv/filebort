@@ -14,6 +14,10 @@ module Filebort.Art
   , pairOf
   , destFor
   , extractNfoTmdbId
+  , offersFrom
+  , offers
+  , setPicture
+  , pictureName
   , movieArtwork
   , tvArtwork
   , scanArtwork
@@ -37,7 +41,8 @@ import Filebort.Database (Store, command, commands, lead, query, s, statement, t
 import Filebort.Tmdb (movieUrl)
 import Nixtune.Catalog.Json (Value (..))
 import Nixtune.Catalog.Json qualified as Json
-import System.Directory (doesDirectoryExist, doesPathExist)
+import Data.Time.Clock.POSIX (getPOSIXTime)
+import System.Directory (createDirectoryIfMissing, doesDirectoryExist, doesPathExist, renameFile)
 
 validMovieKinds, validTvKinds :: [Text]
 validMovieKinds = [ "poster", "fanart", "logo" ]
@@ -107,6 +112,63 @@ tmdbImg p = "https://image.tmdb.org/t/p/original" <> p
 
 bearer :: Text -> [Text]
 bearer tok = [ "Authorization: Bearer " <> tok ]
+
+-- | What TMDB has of one kind of picture for a title, from its images
+-- answer: the picture's path there, its width, its height and its
+-- language, in TMDB's own order, which is by votes.
+offersFrom :: Text -> ByteString -> [(Text, Int, Int, Text)]
+offersFrom kind body = case Json.parse body of
+  Nothing -> []
+  Just v -> [ (path, size "width" p, size "height" p, fromMaybe "" (str "iso_639_1" p)) | p <- list key v, Just path <- [ str "file_path" p ], fits path ]
+  where
+    key = case kind of
+      "fanart" -> "backdrops"
+      "logo" -> "logos"
+      _ -> "posters"
+    size name p = maybe 0 round (Json.at [ name ] p >>= Json.number) :: Int
+    -- a logo is kept as clearlogo.png, so only a PNG will do
+    fits path = if kind == "logo" then ".png" `T.isSuffixOf` path else ".jpg" `T.isSuffixOf` path
+
+-- | Ask TMDB for a title's pictures of one kind. `seg` is "movie" or
+-- "tv".
+offers :: Net -> Text -> Int -> Text -> IO (Either String [(Text, Int, Int, Text)])
+offers net seg ident kind = case nTmdbToken net of
+  Nothing -> pure (Left "no TMDB key readable")
+  Just tok -> do
+    pause (nTmdbThrottleMs net)
+    fmap (offersFrom kind) <$> get net (bearer tok) ("https://api.themoviedb.org/3/" <> seg <> "/" <> T.pack (show ident) <> "/images")
+
+-- | The file a kind of picture is kept as, without its folder.
+pictureName :: Text -> Maybe FilePath
+pictureName kind = if kind `elem` [ "poster", "fanart", "logo" ] then Just (drop 1 (destFor "" kind)) else Nothing
+
+-- | Put one of TMDB's pictures in a title's folder as its poster,
+-- fanart or logo. `path` is the picture's path at TMDB, "/abc.jpg".
+-- The picture that was there is moved into ".filebort-art" in the
+-- same folder, under the time and its name, and is not deleted.
+setPicture :: Net -> FilePath -> Text -> Text -> IO (Either String FilePath)
+setPicture net folder kind path = case pictureName kind of
+  Nothing -> pure (Left "a kind is poster, fanart or logo")
+  Just name
+    | not wellFormed -> pure (Left "that is not a picture's path at TMDB")
+    | otherwise -> do
+        let dest = folder <> "/" <> name
+        got <- get net [] (tmdbImg path)
+        case got of
+          Left why -> pure (Left ("TMDB's picture could not be had: " <> why))
+          Right bytes
+            | BS.length bytes < 1000 -> pure (Left "TMDB's picture came empty")
+            | otherwise -> tryIO $ do
+                BS.writeFile (dest <> ".part") bytes
+                there <- doesPathExist dest
+                when there $ do
+                  now <- round <$> getPOSIXTime :: IO Int
+                  createDirectoryIfMissing True (folder <> "/.filebort-art")
+                  renameFile dest (folder <> "/.filebort-art/" <> show now <> "-" <> name)
+                renameFile (dest <> ".part") dest
+                pure dest
+  where
+    wellFormed = "/" `T.isPrefixOf` path && T.length path < 80 && T.all (\c -> c `elem` ([ 'a' .. 'z' ] <> [ 'A' .. 'Z' ] <> [ '0' .. '9' ] <> "._")) (T.drop 1 path) && not (".." `T.isInfixOf` path) && (if kind == "logo" then ".png" else ".jpg") `T.isSuffixOf` path
 
 logoUrl :: Net -> Text -> Text -> IO (Maybe Text)
 logoUrl net seg tmdb = case nTmdbToken net of

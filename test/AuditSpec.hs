@@ -10,6 +10,7 @@ import Data.ByteString qualified as BS
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding (encodeUtf16LE)
+import Filebort.LocalSubs (Near (..), codeOf, forced, namedLang, own)
 import Filebort.Runtimes
 import Filebort.SubAudit
 import Filebort.SubCheck
@@ -98,25 +99,61 @@ spec = describe "the audits" $ do
   describe "what the subtitle audit finds for a language" $ do
     let good = Just (cuesFor 6000 english)
         short = Just (cuesFor 3000 english)
-    it "takes the files beside a video that are its own, and not one that is forced" $
-      besideOf "M ~AA" [ "M ~AA.mkv", "M ~AA.en.srt", "M ~AA.en.forced.srt", "M ~AA.srt", "Other ~BB.en.srt", "M ~AA.nfo", "M ~AAA.en.srt" ]
-        `shouldBe` [ ("M ~AA.en.srt", "en.srt"), ("M ~AA.srt", "srt") ]
+        cand path proper lang cues = Cand path proper lang cues
     it "says inside when the video carries a stream of the language, under any of its names" $ do
       judged 6000 [ "eng", "spa" ] [] "en" `shouldBe` Found Inside Nothing "a stream of the video"
       judged 6000 [ "English" ] [] "en" `shouldBe` Found Inside Nothing "a stream of the video"
       fState (judged 6000 [ "eng" ] [] "th") `shouldBe` Missing
-    it "says beside for a file of the language with nothing wrong, and for a picture subtitle, which is not read" $ do
-      judged 6000 [] [ ("/m/M.en.srt", "en.srt", good) ] "en" `shouldBe` Found Beside (Just "/m/M.en.srt") ""
-      judged 6000 [] [ ("/m/M.eng.sup", "eng.sup", Nothing) ] "en" `shouldBe` Found Beside (Just "/m/M.eng.sup") "not text, so not read"
+    it "says beside for a file named for the video and the language with nothing wrong, and for a picture subtitle, which is not read" $ do
+      judged 6000 [] [ cand "/m/M.en.srt" True (Just "en") good ] "en" `shouldBe` Found Beside (Just "/m/M.en.srt") ""
+      judged 6000 [] [ cand "/m/M.eng.sup" True (Just "en") Nothing ] "en" `shouldBe` Found Beside (Just "/m/M.eng.sup") "not text, so not read"
+    it "says loose for a good one the player will not find: under another name, or with no language in its name" $ do
+      judged 6000 [] [ cand "/m/Subs/2_English.srt" False (Just "en") good ] "en" `shouldBe` Found Loose (Just "/m/Subs/2_English.srt") "not named for the video"
+      judged 6000 [] [ cand "/m/M.und.srt" True Nothing good ] "en" `shouldBe` Found Loose (Just "/m/M.und.srt") "its name does not say its language"
+      judged 6000 [] [ cand "/m/Release.Name.srt" False Nothing good ] "en" `shouldBe` Found Loose (Just "/m/Release.Name.srt") "its name does not say its language"
+      -- its words are English, so it is nothing for Spanish
+      fState (judged 6000 [] [ cand "/m/M.und.srt" True Nothing good ] "es") `shouldBe` Missing
+      -- a proper one wins over a loose one
+      judged 6000 [] [ cand "/m/Subs/English.srt" False (Just "en") good, cand "/m/M.en.srt" True (Just "en") good ] "en" `shouldBe` Found Beside (Just "/m/M.en.srt") ""
     it "says wrong with why, unless another file of the language is right" $ do
-      judged 6000 [] [ ("/m/M.en.srt", "en.srt", short) ] "en" `shouldBe` Found Wrong (Just "/m/M.en.srt") "its last cue ends 50 min before the video does"
-      judged 6000 [] [ ("/m/M.es.srt", "es.srt", good) ] "es" `shouldBe` Found Wrong (Just "/m/M.es.srt") "its words are en"
-      fState (judged 6000 [] [ ("/m/M.en.srt", "en.srt", short), ("/m/M.en.hi.srt", "en.hi.srt", good) ] "en") `shouldBe` Beside
-    it "says missing with nothing there, and takes a file that names no language when its words are the language" $ do
+      judged 6000 [] [ cand "/m/M.en.srt" True (Just "en") short ] "en" `shouldBe` Found Wrong (Just "/m/M.en.srt") "its last cue ends 50 min before the video does"
+      judged 6000 [] [ cand "/m/M.es.srt" True (Just "es") good ] "es" `shouldBe` Found Wrong (Just "/m/M.es.srt") "its words are en"
+      fState (judged 6000 [] [ cand "/m/M.en.srt" True (Just "en") short, cand "/m/M.en.hi.srt" True (Just "en") good ] "en") `shouldBe` Beside
+    it "says missing with nothing there, or only another language" $ do
       judged 6000 [] [] "en" `shouldBe` Found Missing Nothing ""
-      judged 6000 [] [ ("/m/M.es.srt", "es.srt", good) ] "en" `shouldBe` Found Missing Nothing ""
-      judged 6000 [] [ ("/m/M.srt", "srt", good) ] "en" `shouldBe` Found Beside (Just "/m/M.srt") "named without its language"
-      fState (judged 6000 [] [ ("/m/M.srt", "srt", good) ] "es") `shouldBe` Missing
+      judged 6000 [] [ cand "/m/M.es.srt" True (Just "es") good ] "en" `shouldBe` Found Missing Nothing ""
+  describe "the subtitles that came with a video" $ do
+    let near name = Near ("/d/" <> T.unpack name) name Nothing False
+        inSubs name = Near ("/d/Subs/" <> T.unpack name) name Nothing True
+        under group name = Near ("/d/Subs/" <> T.unpack group <> "/" <> T.unpack name) name (Just group) True
+        names = map nName
+    it "are all of them for a movie alone in its folder" $
+      names (own False "Movie.2019.1080p" "Movie.2019.1080p.mkv" [] [ near "Movie.2019.1080p.srt", near "Other.Release.Name.srt", inSubs "2_English.srt", inSubs "3_Spanish.srt" ])
+        `shouldBe` [ "Movie.2019.1080p.srt", "Other.Release.Name.srt", "2_English.srt", "3_Spanish.srt" ]
+    it "are the ones named for it where other videos lie beside it, as in a season's folder" $ do
+      let season = [ near "Show.S01E01.1080p.srt", near "Show.S01E02.1080p.en.srt", near "show.s01e02.es.srt", near "Show - 1x02.th.srt", near "Featurette.srt", under "Show.S01E02.1080p" "2_English.srt", under "Show.S01E03.1080p" "2_English.srt", inSubs "English.srt" ]
+      map nPath (own False "Show.S01" "Show.S01E02.1080p.mkv" [ "Show.S01E01.1080p.mkv", "Show.S01E03.1080p.mkv" ] season)
+        `shouldBe` [ "/d/Show.S01E02.1080p.en.srt", "/d/show.s01e02.es.srt", "/d/Show - 1x02.th.srt", "/d/Subs/Show.S01E02.1080p/2_English.srt" ]
+    it "are not every file left in a season's folder for the episode that is renamed last" $
+      names (own False "Show.S01" "Show.S01E03.1080p.mkv" [] [ near "Show.S01E01.1080p.srt", near "Show.S01E03.1080p.srt", inSubs "English.srt" ]) `shouldBe` [ "Show.S01E03.1080p.srt" ]
+    it "are all of them for one episode downloaded in a folder of its own" $
+      names (own False "Show.S01E03.1080p.WEB" "Show.S01E03.1080p.WEB.mkv" [] [ inSubs "2_English.srt", inSubs "3_English.srt" ]) `shouldBe` [ "2_English.srt", "3_English.srt" ]
+    it "are only the ones named for it in the queue's own top" $
+      names (own True "Movies" "Movie.2019.mkv" [] [ near "Movie.2019.srt", near "Another.Film.srt" ]) `shouldBe` [ "Movie.2019.srt" ]
+    it "say their language in their name: after the video's name, anywhere in a subs folder, or at the end" $ do
+      let lang video n = namedLang video n
+      map (lang "Movie.2019.mkv") [ near "Movie.2019.en.srt", near "Movie.2019.eng.forced.srt", near "Movie.2019.English.srt", near "Movie.2019.srt", near "Movie.2019.und.srt", near "Movie.2019.pt-BR.srt" ]
+        `shouldBe` [ Just "en", Just "en", Just "en", Nothing, Nothing, Just "pt" ]
+      map (lang "Movie.2019.mkv") [ inSubs "2_English.srt", inSubs "Spanish (Latin America).srt", inSubs "Thai.srt", inSubs "French.srt", inSubs "eng.srt", inSubs "25_Chinese.srt" ]
+        `shouldBe` [ Just "en", Just "es", Just "th", Just "fr", Just "en", Just "zh" ]
+      -- a release's own name, with no language at its end
+      map (lang "movie.mkv") [ near "The.French.Connection.1971.BluRay.srt", near "It.2017.1080p.srt", near "No.Country.for.Old.Men.2007.srt", near "Da.5.Bloods.2020.srt", near "The.French.Connection.1971.fr.srt", near "It.2017.ita.srt" ]
+        `shouldBe` [ Nothing, Nothing, Nothing, Nothing, Just "fr", Just "it" ]
+      -- a two-letter word of the title is no language
+      map (lang "It.2017.1080p.mkv") [ near "It.2017.1080p.srt", near "It.2017.1080p.en.srt" ] `shouldBe` [ Nothing, Just "en" ]
+    it "say their language in their words when their name does not" $ do
+      map (codeOf . told . cWords . cuesFor 600) [ english, spanish, thai, russian ] `shouldBe` [ Just "en", Just "es", Just "th", Nothing ]
+      map forced [ near "M.en.forced.srt", near "M.en.srt", inSubs "English (Forced).srt" ] `shouldBe` [ True, False, True ]
   describe "subdl asked for the library" $ do
     it "asks for an episode by its show, season and number" $
       searchUrlTv "k" 95396 2 3 [ "en", "th" ] `shouldBe` "https://api.subdl.com/api/v1/subtitles?api_key=k&type=tv&subs_per_page=30&unpack=1&tmdb_id=95396&season_number=2&episode_number=3&languages=EN%2cTH"

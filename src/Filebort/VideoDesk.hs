@@ -179,7 +179,11 @@ import Data.Text.Encoding (decodeUtf8With, encodeUtf8)
 import Data.Text.Encoding.Error (lenientDecode)
 import Filebort.Database (Store)
 import Filebort.Database qualified as Store
-import Filebort.Stages (Config, acrossMounts, assignEpisode, assignShow, sayMovie, sidecars)
+import Filebort.Art qualified as Art
+import Filebort.Fetch (Net)
+import Filebort.Stages (Config, Match (..), acrossMounts, again, assignEpisode, assignShow, matchOf, sayMovie, sidecars)
+import Filebort.SubAudit (asideSubtitle, fetchFile, nameSubtitle, subtitlesOf)
+import Filebort.VideoFacts (Probed (..), probedFromJson)
 import Filebort.Tmdb (Api (..), Raw (..), apiFrom)
 import Nixtune.Catalog.Api (Request (..), bodyLines, keepable, plain, respond, serveOn, tsv)
 import Nixtune.Catalog.Child (capture)
@@ -208,6 +212,10 @@ data VideoDesk = VideoDesk
   , vTmdb :: !(Maybe Asking)
   -- ^ the renamer's own store and TMDB, when a TMDB key is there
   , vFfmpeg :: !FilePath
+  , vNet :: !(IO Net)
+  -- ^ how subdl and TMDB's pictures are fetched, keys read afresh
+  , vSubLangs :: ![T.Text]
+  -- ^ the languages subtitles are wanted in
   }
 
 -- | Work done with the renamer's configuration, its store and TMDB, as
@@ -386,6 +394,11 @@ route v held stills r body = case (target r, method r) of
       ]
   (t, "GET") | Just rest <- B.stripPrefix "/v1/poster/" t, Just (n, "") <- B.readInt rest -> poster n
   (t, "GET")
+    | Just rest <- B.stripPrefix "/v1/art/" t
+    , Just (n, more) <- B.readInt rest
+    , Just name <- Art.pictureName (decodeUtf8With lenientDecode (B.drop 1 more)) ->
+        picture n name
+  (t, "GET")
     | Just rest <- B.stripPrefix "/v1/still/" t
     , Just (n, more) <- B.readInt rest
     , Just (at, size) <- B.readInt (B.drop 1 more)
@@ -435,8 +448,47 @@ route v held stills r body = case (target r, method r) of
           either (\why -> plain 400 (text why <> "\n")) (tsv . map (\(e, title) -> [ Just (B.pack (show e)), Just (encodeUtf8 title) ])) <$> seasonOf (apiFrom (Store.cached store raw)) ident season
         _ -> refuse "a line of show and a line of season"
     | t == "/v1/file" -> case numbers "file" of
-        (n : _) -> answering tsv (\db -> ask db "" "" n >> rows db fileStatement)
+        (n : _) -> do
+          found <- withDb v held (\db -> ask db "" "" n >> (,) <$> rows db fileStatement <*> rows db whereStatement)
+          case found of
+            Left why -> pure (plain 503 (B.pack why <> "\n"))
+            Right (facts, place) -> tsv . (facts <>) <$> care place
         [] -> refuse "say which: a line of file and its id"
+    -- One of a video's own subtitle files given the name a player
+    -- looks for, in the language a person says.
+    | t == "/v1/sub-name" -> placed $ \video _ -> either (plain 400 . B.pack . (<> "\n")) (\dest -> plain 200 ("named " <> text (nameOf dest) <> "\n")) <$> nameSubtitle video (untext (word "path")) (decodeUtf8With lenientDecode (word "lang"))
+    | t == "/v1/sub-out" -> placed $ \video _ -> either (plain 400 . B.pack . (<> "\n")) (\dest -> plain 200 ("put aside as " <> text (nameOf dest) <> "\n")) <$> asideSubtitle video (untext (word "path"))
+    -- subdl asked now for this file, in the languages given or else
+    -- every wanted one it lacks.
+    | t == "/v1/sub-fetch" -> case numbers "file" of
+        (n : _) -> tmdbWork $ \cfg store _ -> do
+          net <- vNet v
+          said <- fetchFile cfg net store n [ decodeUtf8With lenientDecode l | (k, l) <- pairs, k == "lang", not (B.null l), B.length l <= 3, B.all (`elem` [ 'a' .. 'z' ]) l ]
+          pure (plain 200 (B.unlines (map text (if null said then [ "nothing was asked for: give a line of lang" ] else said))))
+        [] -> refuse "say which: a line of file and its id, and a line of lang for each language"
+    -- What TMDB has of one kind of picture for this file's title.
+    | t == "/v1/art-offers" -> case numbers "file" of
+        (n : _) -> tmdbWork $ \_ store _ -> do
+          net <- vNet v
+          match <- matchOf store n
+          case match of
+            Nothing -> pure (plain 400 "the database does not say which title it is; say it first\n")
+            Just m -> do
+              let (seg, ident) = case m of
+                    MovieIs i -> ("movie", i)
+                    EpisodeIs i _ _ -> ("tv", i)
+              got <- Art.offers net seg ident (decodeUtf8With lenientDecode (word "kind"))
+              pure (either (\why -> plain 503 (text why <> "\n")) (\found -> tsv [ [ Just (encodeUtf8 path), Just (B.pack (show w)), Just (B.pack (show h)), Just (encodeUtf8 lang) ] | (path, w, h, lang) <- take 60 found ]) got)
+        [] -> refuse "say which: a line of file and its id, and a line of kind: poster, fanart or logo"
+    | t == "/v1/art-set" -> placed $ \_ folder -> do
+        net <- vNet v
+        either (plain 400 . B.pack . (<> "\n")) (\dest -> plain 200 ("the " <> word "kind" <> " is now TMDB's " <> word "path" <> ", kept as " <> text (nameOf dest) <> "\n")) <$> Art.setPicture net folder (decodeUtf8With lenientDecode (word "kind")) (decodeUtf8With lenientDecode (word "path"))
+    -- Files sent through the renamer again as what they are.
+    | t == "/v1/again" -> case numbers "file" of
+        files@(_ : _) -> tmdbWork $ \cfg store raw -> do
+          done <- sentBack store (take 200 files) (mapM (\f -> (,) f <$> again cfg store raw f) (take 200 files))
+          pure (plain 200 (B.unlines [ B.pack (show f) <> ": " <> either text (const "sent back to its queue; the next run names it") outcome | (f, outcome) <- done ]))
+        [] -> refuse "say which: a line of file for each file"
     | t == "/v1/quarantine" -> case (vQuarantine v, numbers "mark") of
         (Nothing, _) -> refuse "this desk has no quarantine folder (FILEBORT_PATH_QUARANTINE), so it takes nothing out"
         (_, []) -> refuse "say which: a line of mark and an open wrong mark's number"
@@ -478,7 +530,7 @@ route v held stills r body = case (target r, method r) of
     number name fallback = case numbers name of
       (n : _) -> n
       [] -> fallback
-    known = [ "/v1/assign-episode", "/v1/assign-show", "/v1/pending-episodes", "/v1/search", "/v1/season", "/v1/file", "/v1/desk", "/v1/mark", "/v1/unmark", "/v1/settle", "/v1/marks", "/v1/marked", "/v1/movies", "/v1/shows", "/v1/episodes", "/v1/pending", "/v1/assign", "/v1/quarantine", "/v1/restore", "/v1/quarantined" ]
+    known = [ "/v1/sub-name", "/v1/sub-out", "/v1/sub-fetch", "/v1/art-offers", "/v1/art-set", "/v1/again", "/v1/assign-episode", "/v1/assign-show", "/v1/pending-episodes", "/v1/search", "/v1/season", "/v1/file", "/v1/desk", "/v1/mark", "/v1/unmark", "/v1/settle", "/v1/marks", "/v1/marked", "/v1/movies", "/v1/shows", "/v1/episodes", "/v1/pending", "/v1/assign", "/v1/quarantine", "/v1/restore", "/v1/quarantined" ]
     refuse why = pure (plain 400 (B.pack why <> "\n"))
     answering shape work = either (\why -> plain 503 (B.pack why <> "\n")) shape <$> withDb v held work
     ask :: Db -> ByteString -> ByteString -> Int -> IO ()
@@ -566,6 +618,48 @@ route v held stills r body = case (target r, method r) of
             Just p -> do
               got <- tryIO (B.readFile p)
               pure (either (const (plain 404 "the picture could not be read\n")) (respond 200 (if ".png" `isSuffixOf` map toLower p then "image/png" else "image/jpeg")) got)
+        _ -> pure (plain 404 "no such file\n")
+    -- Where a file is and what it is: its path, its kind, its length,
+    -- its probe and its stage.
+    whereStatement = "select f.original_path, f.media_kind, f.duration_sec::text, f.probe_json, f.stage from files f, vdesk_ask o where f.file_id = o.n"
+    -- The folder a title's pictures are in: a movie's own, and for an
+    -- episode its show's, which is the one above its season's.
+    titleFolder path kind = if kind == "episode" then parentOf (parentOf (untext path)) else parentOf (untext path)
+    -- What a person can see to for this file: its subtitles, and the
+    -- pictures of its title.
+    care place = case place of
+      [ [ Just path, Just kind, long, probe, Just stage ] ] | stage /= "missing" -> do
+        let seconds = case reads (B.unpack (fromMaybe "0" long)) :: [(Double, String)] of
+              [ (d, "") ] -> d
+              _ -> 0
+            streams = either (const []) (map snd . pSubtitles) (probedFromJson (fromMaybe "" probe))
+            folder = titleFolder path kind
+        subs <- either (const []) id <$> tryIO (subtitlesOf (untext path) seconds streams)
+        pics <- mapM (\k -> (,) k <$> maybe (pure False) (\name -> doesFileExist (folder <> "/" <> name)) (Art.pictureName k)) [ "poster", "fanart", "logo" ]
+        pure
+          ( [ Just "sub" : map (Just . encodeUtf8) row | row <- subs ]
+              <> [ [ Just "art", Just (encodeUtf8 k), Just (if there then "1" else "0") ] | (k, there) <- pics ]
+              <> [ [ Just "want", Just (encodeUtf8 l) ] | l <- vSubLangs v ]
+          )
+      _ -> pure []
+    -- Work on a file that is somewhere: its video and its title's folder.
+    placed work = case numbers "file" of
+      (n : _) -> do
+        found <- withDb v held (\db -> ask db "" "" n >> rows db whereStatement)
+        case found of
+          Right [ [ Just path, Just kind, _, _, Just stage ] ] | stage /= "missing" -> work (untext path) (titleFolder path kind)
+          Right _ -> pure (plain 404 "no such file\n")
+          Left why -> pure (plain 503 (B.pack why <> "\n"))
+      [] -> refuse "say which: a line of file and its id"
+    picture n name = do
+      found <- withDb v held (\db -> ask db "" "" n >> rows db whereStatement)
+      case found of
+        Right [ [ Just path, Just kind, _, _, _ ] ] -> do
+          let p = titleFolder path kind <> "/" <> name
+          ok <- firstThat [ p ]
+          case ok of
+            Nothing -> pure (plain 404 "no such picture\n")
+            Just _ -> either (const (plain 404 "the picture could not be read\n")) (respond 200 (if ".png" `isSuffixOf` p then "image/png" else "image/jpeg")) <$> tryIO (B.readFile p)
         _ -> pure (plain 404 "no such file\n")
     firstThat [] = pure Nothing
     firstThat (p : rest) = do
