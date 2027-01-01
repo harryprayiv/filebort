@@ -142,9 +142,23 @@ probing cfg store label stage root collect keep = do
       cSay cfg ("[" <> label <> "] done")
 
 movieFiles :: Config -> Store -> FilePath -> Text -> IO ()
-movieFiles cfg store root stage = probing cfg store "probe" (u stage) root (collectMovies root) $ \video p -> do
-  h <- movieHint video
-  Store.upsertMovieFile store video (T.pack (baseOf video)) (hTitle h, hYear h, hTmdb h) stage p
+movieFiles cfg store root stage = do
+  probing cfg store "probe" (u stage) root (collectMovies root) $ \video p -> do
+    h <- movieHint root video
+    Store.upsertMovieFile store video (T.pack (baseOf video)) (hTitle h, hYear h, hTmdb h) stage p
+  -- A file probed before is not probed again, so the hint it was given
+  -- then would stand. A file that waits with no match is given the
+  -- hint its NFOs give now, which may be none: an NFO that has been
+  -- taken away, or that no longer speaks for it, names it no more
+  -- (NfoSpeaksForItsOwn).
+  there <- doesDirectoryExist root
+  when there $ do
+    videos <- collectMovies root
+    changed <- forM videos $ \video -> do
+      h <- movieHint root video
+      Store.rehintMovie store video stage (hTitle h, hYear h, hTmdb h)
+    let count = length (filter id changed)
+    when (count > 0) (cSay cfg ("[probe] " <> show count <> " waiting file(s) were given the hint their NFOs give now"))
 
 episodeFiles :: Config -> Store -> FilePath -> Text -> IO ()
 episodeFiles cfg store root stage = probing cfg store "tv-probe" (u stage) root (collectEpisodes root) $ \video p -> do

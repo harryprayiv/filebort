@@ -211,7 +211,7 @@ import Filebort.Tables (discardedDdl)
 import Filebort.Stages (Config, Match (..), acrossMounts, again, assignEpisode, assignShow, matchOf, sayMovie, sidecars)
 import Filebort.SubAudit (asideSubtitle, fetchFile, nameSubtitle, subtitlesOf)
 import Filebort.VideoFacts (Probed (..), probedFromJson)
-import Filebort.Tmdb (Api (..), Raw (..), apiFrom)
+import Filebort.Tmdb (Api (..), Raw (..), apiFrom, deskKeep)
 import Nixtune.Catalog.Api (Request (..), absentFor, bodyLines, keepable, plain, respond, serveOn, tsv)
 import Nixtune.Catalog.Child (capture)
 import Nixtune.Catalog.Json (Value (..))
@@ -498,8 +498,8 @@ route v held stills r body = case (target r, method r) of
                 then tmdbWork $ \_ _ raw -> answered kind <$> rFind raw (decodeUtf8With lenientDecode imdb)
                 else refuse "an IMDB id is tt and digits"
           | B.null q || B.length q > 200 -> refuse "a line of q, the title to look for, or a line of imdb"
-          | kind == "movie" -> tmdbWork $ \_ store raw -> answered kind <$> rSearchMovie (Store.cached store raw) (decodeUtf8With lenientDecode q) (number "year" 0)
-          | otherwise -> tmdbWork $ \_ store raw -> answered kind <$> rSearchShow (Store.cached store raw) (decodeUtf8With lenientDecode q)
+          | kind == "movie" -> tmdbWork $ \_ store raw -> answered kind <$> rSearchMovie (Store.cachedWith deskKeep store raw) (decodeUtf8With lenientDecode q) (number "year" 0)
+          | otherwise -> tmdbWork $ \_ store raw -> answered kind <$> rSearchShow (Store.cachedWith deskKeep store raw) (decodeUtf8With lenientDecode q)
     | t == "/v1/season" -> case (numbers "show", numbers0 "season") of
         (ident : _, season : _) -> tmdbWork $ \_ store raw ->
           either (\why -> plain 400 (text why <> "\n")) (tsv . map (\(e, title) -> [ Just (B.pack (show e)), Just (encodeUtf8 title) ])) <$> seasonOf (apiFrom (Store.cached store raw)) ident season

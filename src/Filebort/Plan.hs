@@ -36,6 +36,7 @@ module Filebort.Plan
   , listed
   , tryIO
   , movieHint
+  , speaksFor
   , showHint
   , Check (..)
   , checkTarget
@@ -46,7 +47,7 @@ import Control.Exception (IOException, bracket, try)
 import Control.Monad (foldM, forM)
 import Data.ByteString qualified as BS
 import Data.ByteString.Char8 qualified as B
-import Data.Char (isDigit, toUpper)
+import Data.Char (isDigit, toLower, toUpper)
 import Data.IORef
 import Data.List (nub, sort)
 import Data.Map.Strict qualified as M
@@ -132,14 +133,41 @@ nfosOf folder = do
   fmap concat . forM (filter (T.isSuffixOf ".nfo" . T.pack) names) $ \n ->
     either (const []) (\b -> [ decodeUtf8With lenientDecode b ]) <$> tryIO (BS.readFile (folder <> "/" <> n))
 
--- | What the NFOs beside a movie say (uniDork: Stage.nfoHint). Every
--- .nfo in the folder that is a Kodi movie NFO counts (Filebort.Nfo). Two
--- that name different TMDB ids cancel each other out, and the title
--- and year are still used.
-movieHint :: FilePath -> IO MovieHint
-movieHint video = do
-  found <- mapMaybe readMovie <$> nfosOf (parentOf video)
-  let ids = nub (mapMaybe nTmdb found)
+-- | Whether an NFO speaks for a video in the folder they share
+-- (.inference/filebort.allium, NfoSpeaksForItsOwn). `loose` is whether
+-- that folder is the queue itself; `videos` are the folder's videos;
+-- all the names are without their folders.
+--
+-- An NFO named as a video, whatever the case of the letters, speaks
+-- for that video and for no other. An NFO named for none of the videos
+-- (movie.nfo) speaks for the folder, every video in it; but not in the
+-- queue's own folder, where the videos lying loose are different
+-- downloads and it speaks for nobody.
+speaksFor :: Bool -> [FilePath] -> FilePath -> FilePath -> Bool
+speaksFor loose videos video nfo
+  | named nfo == named video = True
+  | named nfo `elem` map named videos = False
+  | otherwise = not loose
+  where
+    named = map toLower . T.unpack . basenameNoExt . T.pack
+
+-- | What the NFOs that speak for a movie say (uniDork: Stage.nfoHint,
+-- which took every NFO in the folder). `root` is the queue the video
+-- lies in. Every such .nfo that is a Kodi movie NFO counts
+-- (Filebort.Nfo). Two that name different TMDB ids cancel each other
+-- out, and the title and year are still used.
+movieHint :: FilePath -> FilePath -> IO MovieHint
+movieHint root video = do
+  let folder = parentOf video
+      trimmed = reverse . dropWhile (== '/') . reverse
+      loose = trimmed folder == trimmed root
+  names <- listed folder
+  let videos = filter (isVideo . T.pack) names
+      mine = [ n | n <- names, ".nfo" `T.isSuffixOf` T.pack n, speaksFor loose videos (baseOf video) n ]
+  texts <- fmap concat . forM mine $ \n ->
+    either (const []) (\b -> [ decodeUtf8With lenientDecode b ]) <$> tryIO (BS.readFile (folder <> "/" <> n))
+  let found = mapMaybe readMovie texts
+      ids = nub (mapMaybe nTmdb found)
   pure
     MovieHint
       { hTitle = listToMaybe (mapMaybe nTitle found)
@@ -362,7 +390,7 @@ planMovies o api format intake buffer = case splitMovieFormat format of
       case facts of
         Left why -> count tally (\t -> t { tUnread = tUnread t + 1 }) >> oSay o ("  SKIP: no probe (" <> why <> ")")
         Right p -> do
-          hint <- movieHint video
+          hint <- movieHint intake video
           outcome <- resolveMovie api (T.pack (baseOf video)) (pDuration p) hint
           case outcome of
             MovieResolved m confidence how -> do

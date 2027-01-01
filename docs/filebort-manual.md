@@ -107,6 +107,10 @@ sudo filebort movie-assign FILE_ID TMDB_ID
 
 Why a movie is not placed: its name has no year and there is no NFO beside it; TMDB has nothing of that title and year; or two candidates score the same.
 
+**Which NFO names which video.** An NFO with the same name as a video (`Twins.1988.nfo` beside `Twins.1988.mkv`, in any case of letters) names that video and no other. An NFO named for none of the videos in its folder (`movie.nfo`) names every video in that folder. The one exception is the queue's own top folder: the videos lying loose there are different downloads, so an NFO there that is named for none of them names nobody. To name one loose video with an NFO, give the NFO that video's name or put both in a folder of their own. A file that waits with no match is given the hint its NFOs give now at every probe, so an NFO you add, rename or take away counts at the next run.
+
+**How long a TMDB answer is believed.** A search that found nothing, or failed, is kept for a day and then asked again at the next run. A search that found something is kept for thirty days. On the desk a search that found nothing or failed is asked again every time, and one that found something after a day. So a movie TMDB did not have last week is found by a later run without anything being done by hand. When TMDB cannot be reached, a kept answer is still used.
+
 A movie named with its series first, `Wallace & Gromit: The Wrong Trousers (1993)`, is matched to TMDB's `The Wrong Trousers`. If TMDB has nothing for the whole name, the part after the colon or dash is searched alone. That answer is taken only when title, year and running time all agree; otherwise it is offered under Review.
 
 ### An episode

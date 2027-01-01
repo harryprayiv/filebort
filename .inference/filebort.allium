@@ -669,6 +669,43 @@ rule ResolveMovie {
     -- carry the English and the original title only).
 }
 
+rule NfoSpeaksForItsOwn {
+    -- Seen at 13:37 on 2027-01-01 and fixed by the owner the same afternoon: Plan.movieHint
+    -- read every NFO in a video's folder, so one movie NFO lying directly in the movie
+    -- queue named every loose video there as its movie.
+    -- REBUILT 2027-01-01 18:00 by the assistant from the owner's tests (PlanSpec:
+    -- "does not let an NFO lying loose in the queue speak for the videos loose beside
+    -- it", "lets an unnamed NFO speak for its folder, and a named one for its video
+    -- only") and from Database.rehintMovie, which he wrote for it. His own Plan.hs and
+    -- Stages.hs for this were replaced by the assistant's files before he had
+    -- committed them, and are not in any commit.
+    ensures: an NFO named as a video in its folder, whatever the case of the letters, speaks
+             for that video and for no other
+    ensures: an NFO named for none of the folder's videos (movie.nfo) speaks for the folder:
+             for every video in it
+    ensures: except in the queue's own folder, where the videos lying loose are different
+             downloads: there an NFO named for no video speaks for nobody
+    ensures: a movie's hint is read from the NFOs that speak for it (Plan.speaksFor,
+             Plan.movieHint, which is given the queue's folder)
+    ensures: a movie file that waits with no match is given, at every probe, the hint its
+             NFOs give now, which may be none (Database.rehintMovie). A file that has a
+             match is not touched. So a file that was named by a stray NFO before this
+             rule loses that name at the next run and is searched for by its own.
+}
+
+rule SearchIsAskedAgain {
+    -- The owner's, 2027-01-01 (Tmdb.Keep, runKeep, deskKeep, askAgain;
+    -- Database.cachedWith). The rule's text was in the files the assistant replaced;
+    -- this is written from his code and its tests. uniDork never asked again.
+    ensures: a search kept with nothing in it, or a failure kept for it, is believed by the
+             stages for a day, and a search kept with something in it for thirty days.
+             After that TMDB is asked again and the answer kept over it, with the time.
+    ensures: at the desk, where a person is looking, nothing and a failure are always asked
+             for again, and an answer after a day
+    ensures: when TMDB cannot be asked, an answer that is kept is still the answer, however
+             old
+}
+
 rule SeriesBeforeTitle {
     -- Added 2027-01-01. Not in uniDork. The owner's files:
     -- "Wallace & Gromit꞉ The Wrong Trousers (1993)" and

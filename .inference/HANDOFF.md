@@ -1,6 +1,6 @@
 # filebort handoff
 
-Written 2026-12-27, last changed 15:52 on 2027-01-01. The spec is `.inference/filebort.allium`; its DIRECTION section holds the same decisions and plan as this file, and the two must be changed together. The music half has a spec of its own, `.inference/filebort-music.allium`, which is nixtune's catalog spec carried over.
+Written 2026-12-27, last changed 18:00 on 2027-01-01. The spec is `.inference/filebort.allium`; its DIRECTION section holds the same decisions and plan as this file, and the two must be changed together. The music half has a spec of its own, `.inference/filebort-music.allium`, which is nixtune's catalog spec carried over.
 
 ## What filebort is
 
@@ -910,9 +910,24 @@ Not built: throwing away a music file; emptying the trash from the page (on purp
 
 Seen and not changed: the music desk has one worker, so a batch of thousands holds up the batches asked after it until it is done or stopped. And this file is in `.inference/`: the assistant's earlier deliveries named `~/git/filebort/HANDOFF.md`, which was wrong.
 
+## 2027-01-01, 18:00: the assistant's files replaced work that was not committed, and what was rebuilt
+
+The 15:52 delivery was made from `f001431`, the newest commit on GitHub. Harry's working tree held later work that was not committed. Twenty whole files were moved over it, and his build then failed: `test/PlanSpec.hs` (his, not replaced) tests `speaksFor` and a two-argument `movieHint`, which had been in his `Plan.hs`. He committed the tree as it stood, `8503cae` "latest with errors", and this pass starts from it.
+
+What of his survived, because those files were not among the twenty: `Tmdb.hs` (`Keep`, `runKeep`, `deskKeep`, `askAgain`), `Database.hs` (`rehintMovie`, `cachedWith`, and searches that age), `test/PlanSpec.hs`.
+
+What was rebuilt by the assistant from those and from his tests, and is NOT his code: `Plan.speaksFor`, `Plan.movieHint` taking the queue's folder, the call of `rehintMovie` after each movie probe (`Stages.movieFiles`), and the desk's two TMDB searches going through `cachedWith deskKeep` (`VideoDesk`). Rules `NfoSpeaksForItsOwn` and `SearchIsAskedAgain` in `filebort.allium` are written from his code and tests; the rule text he had written is gone with his files.
+
+NOT KNOWN: what else he had changed in the twenty files. Nothing in `8503cae` shows it. A copy may be in the Nix store from a local build made before the files were moved (`find /nix/store -maxdepth 4 -name Plan.hs -exec grep -l speaksFor {} +`).
+
+Tried here: GHC 9.4.7, no warnings, 556 examples, 0 failures, his three new ones among them. The real probe stage on the test library with a `movie.nfo` lying loose in the movie queue beside two loose videos, one of which had been given its id before: "1 waiting file(s) were given the hint their NFOs give now", both files with no hint after, and a second run changed nothing. NOT TRIED: his build, blade.
+
+The lesson is in the standing rules below: before whole files are moved into this repository, `git status` has to be clean or the files named in it have to be ones the delivery does not carry.
+
 ## Standing rules for whoever works on this next
 
 - Never commit, push or write in any of Harry's repositories. Deliver files to him.
+- Whole files replace what is there. Before a delivery is moved in, `git -C ~/git/filebort status --short` is run and read: a file it lists that the delivery also carries holds work the delivery would replace, and that work is committed and pushed first so the delivery can be made from it. The delivery's first command is that check.
 - No key on a command line, in the journal or in the database. Verification commands must print no secret.
 - Commands are for fish, labelled by machine, in order, with no wildcards, loops, shell variables or nested quoting, and with no program assumed to be installed.
 - Code is delivered as file cards, one batch per destination folder, with the file-to-folder list in the message. Allium and markdown go as files.
