@@ -21,9 +21,11 @@ import Filebort.Keys
 import Filebort.Library
 import Filebort.Plan
 import Filebort.Recheck (checkNames)
+import Filebort.Runtimes (auditRuntimes)
 import Filebort.Sort (Sorting (..), sortDownloads)
 import Filebort.Stages
 import Filebort.Database qualified as Store
+import Filebort.SubAudit qualified as SubAudit
 import Filebort.Subdl (fetchMissing, fixSubs)
 import Filebort.Tmdb (Raw, apiFrom, live)
 import Filebort.Upkeep
@@ -74,6 +76,16 @@ usage =
     , "    movie-reconcile  tv-reconcile     probe the buffer again, after changing it by hand"
     , "    tv-probe  tv-resolve  tv-identify  tv-rename [--dry-run]  tv-move [FOLDER] [--dry-run]"
     , "    movie-subs [--dry-run]    fetch the subtitles buffer movies lack, from subdl"
+    , "    subs-audit [--show=N]     every movie and episode in the library, for each language wanted: is a subtitle"
+    , "                              inside the video, beside it, beside it and wrong (too few lines, ends well before"
+    , "                              or after the video, words of another language), or missing. Writes the table"
+    , "                              subtitle_audit and no file"
+    , "    subs-fetch [--dry-run] [--limit=N] [--replace-wrong]"
+    , "                              ask subdl for what the audit calls missing, movies and episodes, N files a run (50);"
+    , "                              each subtitle is read against the video before it is kept. --replace-wrong also"
+    , "                              replaces the wrong ones, which are renamed with .wrong after their names"
+    , "    movie-runtimes [--show=N] every library movie's length against TMDB's runtime: fits, a named cut, a part of a"
+    , "                              movie in several files, short, long. Writes the table runtime_audit and nothing else"
     , "    movie-index [--force] [ROOTS_FILE]   library folders to files and library_movies"
     , "    movie-versions            the copies of one movie sorted into editions (database only)"
     , "    movie-nfo [--dry-run]     stamp the version lines into each movie.nfo"
@@ -365,6 +377,9 @@ verb name rest = case name of
   "db-tv-init" -> verb "db-init" rest
   "movie-rename" -> staged (\c s -> net >>= \n -> renameMovies dry c s (fetchMissing n (cSay c)))
   "movie-subs" -> staged (\c s -> net >>= \n -> fixSubs dry c n s)
+  "subs-audit" -> staged (\c s -> SubAudit.audit c s (flagged "--show=" 20))
+  "subs-fetch" -> staged (\c s -> net >>= \n -> SubAudit.fetch dry ("--replace-wrong" `elem` rest) c n s (flagged "--limit=" 50))
+  "movie-runtimes" -> staged (\c s -> auditRuntimes c s (flagged "--show=" 30))
   "movie-index" -> staged (\c s -> roots c folder >>= indexLibrary ("--force" `elem` rest) c s)
   "movie-versions" -> staged buildVersions
   "movie-nfo" -> staged (stampNfos dry)
@@ -401,6 +416,7 @@ verb name rest = case name of
     folder = listToMaybe (filter (not . ("--" `isPrefixOf`)) rest)
     staged act = config >>= \c -> withStore True (act c)
     dropPrefix pre f = if pre `isPrefixOf` f then Just (drop (length pre) f) else Nothing
+    flagged pre fallback = fromMaybe fallback (listToMaybe [ k | f <- rest, Just v <- [ dropPrefix pre f ], Just k <- [ readNat v ] ])
     readNat t = if not (null t) && all (`elem` ['0' .. '9']) t && length t < 10 then Just (read t :: Int) else Nothing
 
 -- | The stages of a pipeline, in uniDork's order: its id, whether it

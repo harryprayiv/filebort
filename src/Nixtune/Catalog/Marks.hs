@@ -200,6 +200,13 @@ schema =
 -- the two temporary tables a request's values are copied into.
 prepare :: Db -> IO ()
 prepare db = do
+  -- As the api's session does (Api.session). PostgreSQL's planner has
+  -- no counts for a session's temporary tables, takes them to be large,
+  -- prices a statement over them in the millions, and on that price
+  -- compiles it first (JIT). Seen with EXPLAIN ANALYZE on the movie
+  -- list, 2027-01-01: 0.43 s a page of 200 of 3,000 movies, of which the
+  -- statement itself was 0.01 s. With this, 0.02 s.
+  exec db "set jit = off"
   mapM_ (exec db) schema
   exec db "create temporary table if not exists mark_in (subject text, seen_as text, id bigint)"
   exec db "create temporary table if not exists mark_one (kind text, value text, note text, by text, how text)"

@@ -3,6 +3,7 @@ module Main (main) where
 import AnalyseSpec qualified
 import ApiSpec qualified
 import AskSpec qualified
+import AuditSpec qualified
 import DeskSpec qualified
 import EpisodeSpec qualified
 import FlacSpec qualified
@@ -38,6 +39,7 @@ main = hspec $ do
   NfoSpec.spec
   PlanSpec.spec
   LibrarySpec.spec
+  AuditSpec.spec
   JsonSpec.spec
   ProbeSpec.spec
   WalkSpec.spec

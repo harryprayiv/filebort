@@ -52,9 +52,13 @@
 --     looked up at TMDB (/find), which answers only for what TMDB also
 --     holds. The renamer names a file from a TMDB record and has no
 --     other source.
---   * The lists are not windowed. nixtune's page draws only the rows
---     on screen (its Library.purs, sliceFor); this page draws every
---     row it has, 200 at a time, and every value of a column.
+--   * The movie and show cards are not windowed. They are asked for
+--     as the list is scrolled, and the browser is told it need not lay
+--     out the ones off screen (content-visibility), but each card that
+--     has been asked for stays in the page.
+--   * The track list's scroll bar is as long as the rows asked for so
+--     far, not as the whole result. A row far down is reached by
+--     scrolling through what is before it, or by narrowing.
 --   * A cover, a booklet or an NFO left alone in a folder whose only
 --     audio or video file was taken out stays where it is.
 --   * The page asks for the first 200 rows of a list and then for more
@@ -675,6 +679,86 @@ rule PageShowsOneFile {
              not by opening it
 }
 
+rule PageDrawsOnlyWhatIsSeen {
+    -- The owner, 2027-01-01 00:15: "make this web app WAY more
+    -- responsive and dynamic. Take influence from the optimizations in
+    -- nixtune where lists load dynamically. It feels sluggish."
+    --
+    -- nixtune's page (Browse.purs, sliceFor; Library.purs) gives every
+    -- row of a list one height, keeps where the list is scrolled to,
+    -- and draws only the rows in view with some over on each side,
+    -- between two spacers as tall as the rows not drawn. This page
+    -- does the same.
+    ensures: the three columns and the track list each have one row height and a scroll of their
+             own, and hold in the page only the rows in view and thirty either side, between two
+             spacers that stand for the rest
+    ensures: which rows those are is worked out from where the list is scrolled to (windowFor),
+             and the rows are drawn again only when that window moves, which it does twenty rows
+             at a time
+    ensures: more tracks, and more movies, are asked for by themselves when the list is scrolled
+             to within two screens of the end of what has come; there is no button for it
+    ensures: a column is drawn again from its top only when what it holds has changed. Choosing
+             a value changes how that value looks and leaves its column where it was scrolled
+    ensures: more rows arriving, a batch finishing and marks arriving leave the track list where
+             it was scrolled
+    ensures: a row that had the focus when the window moved has it again if it is still drawn
+    ensures: the list is asked for again 350 ms after the last letter typed in Find, with no key
+             pressed; Enter asks at once
+    -- What was slow before, by reading the code: every value of all
+    -- three columns was a button drawn again at each choice, three
+    -- times over, once for each column's answer; every track that had
+    -- come was drawn again when more came; and every one of those rows
+    -- listened for what is chosen.
+    ensures: movie and show cards are held twelve to a group, the groups are the rows of their
+             list, and the list is windowed by groups: three either side of what is in view
+    -- Twelve divides by the three, four and six columns the stylesheet
+    -- lays cards out in, so every group is one height. That height is
+    -- worked out in the stylesheet from the width of the list.
+    -- Tried 2027-01-01 in headless Chrome against 30,008 tracks and
+    -- 3,010 movies put in the test databases: the page held 1,552
+    -- elements with the music library open, 80 to 93 track rows and
+    -- 194 column rows, while 1,400 tracks had come by scrolling; the
+    -- artist column, scrolled down and chosen from, stayed where it
+    -- was; about 100 cards were in the page with 2,600 movies come, and
+    -- in sixty scrolls there was never a moment with no card in view.
+    -- The focus went 130 rows down the track list by the keyboard
+    -- through five windows and stayed on a row. Typing "number 1234"
+    -- in Find listed 11 rows with no key pressed and the cursor stayed
+    -- in Find. The test that typed while a batch was written still
+    -- passes.
+    -- NOT TRIED: a real phone, a real television, Firefox. The card
+    -- list uses container query units (cqw); a browser without them
+    -- would lay the cards out wrong.
+}
+
+rule DoorsDoNotCompileTheirStatements {
+    ensures: each desk's session has PostgreSQL's JIT off, as the api's has
+    -- Found 2027-01-01 while looking for why the page felt slow:
+    -- /v1/movies took 0.43 s for a page of 200 of 3,000 movies.
+    -- EXPLAIN ANALYZE: the statement ran in 0.01 s and the rest was the
+    -- planner compiling it, because it has no counts for a session's
+    -- temporary tables and priced the statement in the millions. With
+    -- JIT off the same request took 0.02 s. The api already had this
+    -- (Api.session); the desks' sessions did not (Marks.prepare).
+}
+
+rule PageFitsAPhone {
+    -- The owner, the same message: "looks like shit on my phone."
+    ensures: the page is as tall as the screen and never scrolls as a whole: the header stays, and
+             the lists scroll inside it
+    ensures: on a narrow screen the three columns are side by side and swiped between, each most
+             of the screen wide; a track is two lines, its title over its artist and album, with
+             its genre and length at the right; cards are three to a row
+    ensures: on a narrow screen what is chosen, and what can be done with it, is a sheet at the
+             foot that is there only while something is chosen or a batch is being written
+    ensures: a file's own view, and a question asked over the page, fill a narrow screen
+    ensures: the filters are one line that scrolls sideways, not several
+    -- Tried 2027-01-01 at 390 by 844 with touch, headless Chrome: the
+    -- columns side by side and swiped, tracks on two lines, cards three
+    -- to a row, and the sheet at the foot appearing when two cards
+    -- were chosen by their controls and gone otherwise.
+}
+
 rule PageHasAConsole {
     -- The owner, 2026-12-31 19:38: "your console in desk should have
     -- its own sexy window that hides off to the side."
@@ -720,7 +804,7 @@ rule PageIsOnlyItsModel {
     ensures: a reply to a list asked for before the list was asked for again is dropped
     ensures: test/ModelSpec.purs tries update's rules under node in the build, and a case that
              fails stops the build
-    -- 55 cases on 2026-12-31 (21:00), compiled with purs 0.15.16 from
+    -- 71 cases on 2027-01-01, compiled with purs 0.15.16 from
     -- the 82 packages spago.lock names and no others.
 }
 

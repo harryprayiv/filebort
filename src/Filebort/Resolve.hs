@@ -22,6 +22,7 @@ module Filebort.Resolve
   , ShowHint (..)
   , EpisodeOutcome (..)
   , resolveEpisode
+  , seasonsSaid
   ) where
 
 import Data.Maybe (isNothing)
@@ -114,13 +115,21 @@ data EpisodeOutcome
   | ShowDetailsFailed !Int !String
   | SeasonFailed !Int !Int !String
   | EpisodeMissing !Int !Int ![Int]
+  | SeasonUnknown !Int !Text ![Int] !Int
+  -- ^ the show's id and name, the episodes the name gives, and how
+  -- many seasons the show has: the name has no season in it and the
+  -- show has more than one, or none TMDB lists
   deriving stock (Eq, Show)
+
+-- | How many seasons a show has, for a file whose name gives none.
+seasonsSaid :: Int -> String
+seasonsSaid k = if k == 0 then "has no season in what TMDB says of it" else "has " <> show k <> " seasons"
 
 -- | The file's name, the whole path it is at, and its hints.
 resolveEpisode :: Api -> Text -> Text -> ShowHint -> IO EpisodeOutcome
 resolveEpisode api fileName fullPath hint = case refData of
   Nothing -> pure NoEpisodeRef
-  Just (r, fileTitle) -> do
+  Just (want, fileTitle) -> do
     picked <- case direct of
       Just found -> pure (Right found)
       Nothing -> byImdbOrTitle fileTitle
@@ -130,21 +139,31 @@ resolveEpisode api fileName fullPath hint = case refData of
         details <- showDetails api ident
         case details of
           Left why -> pure (ShowDetailsFailed ident why)
-          Right series -> do
-            got <- seasonOf api ident (season r)
-            pure $ case got of
-              Left why -> SeasonFailed ident (season r) why
-              Right eps ->
-                let missing = [ e | e <- episodes r, isNothing (lookup e eps) ]
-                 in if null missing
-                      then EpisodeResolved ident (Job (sName series) (sFirstAired series) (season r) [ (e, t) | e <- episodes r, Just t <- [ lookup e eps ] ]) confidence source
-                      else EpisodeMissing ident (season r) missing
+          -- A name with an episode and no season is that episode of
+          -- the show's one season, and of no season when the show has
+          -- several (.inference/filebort.allium, EpisodeWithoutSeason).
+          Right series -> case (want, sSeasons series) of
+            (Right r, _) -> placed ident series confidence source r
+            (Left eps, [ only ]) -> placed ident series confidence source (Ref only eps)
+            (Left eps, several) -> pure (SeasonUnknown ident (sName series) eps (length several))
   where
     name = basenameNoExt fileName
     folders = foldersOfPath fullPath
+    placed ident series confidence source r = do
+      got <- seasonOf api ident (season r)
+      pure $ case got of
+        Left why -> SeasonFailed ident (season r) why
+        Right eps ->
+          let missing = [ e | e <- episodes r, isNothing (lookup e eps) ]
+           in if null missing
+                then EpisodeResolved ident (Job (sName series) (sFirstAired series) (season r) [ (e, t) | e <- episodes r, Just t <- [ lookup e eps ] ]) confidence source
+                else EpisodeMissing ident (season r) missing
+    -- a season and its episodes, or the episodes alone
     refData = case parseEpisodeName name of
-      Just p -> Just (ref p, titlePrefix p)
-      Nothing -> (\r -> (r, Nothing)) <$> refFromFolders folders name
+      Just p -> Just (Right (ref p), titlePrefix p)
+      Nothing -> case refFromFolders folders name of
+        Just r -> Just (Right r, looseEpisode name >>= lTitle)
+        Nothing -> (\l -> (Left (lEpisodes l), lTitle l)) <$> looseEpisode name
     direct = case sTmdb hint of
       Just ident -> Just (ident, 100, "nfo_id")
       Nothing -> (\ident -> (ident, 100, "folder_tag")) <$> tmdbTagFromFolders folders

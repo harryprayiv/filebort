@@ -13,6 +13,8 @@
 -- edit the copied ones.
 module Filebort.Tables
   ( statements
+  , subtitleAuditDdl
+  , runtimeAuditDdl
   ) where
 
 import Data.ByteString (ByteString)
@@ -97,4 +99,27 @@ statements =
   , "CREATE INDEX IF NOT EXISTS idx_files_media_kind  ON files(media_kind)"
   , "CREATE INDEX IF NOT EXISTS idx_shows_name        ON shows(name)"
   , "ALTER TABLE artwork_log ADD COLUMN IF NOT EXISTS origin TEXT NOT NULL DEFAULT 'fetched'"
+  -- filebort's own, after uniDork's
+  -- The name a file had when it was first seen, which is the name it
+  -- was downloaded under. original_name is the name it has now: a
+  -- rename and a move write over it, and with it whatever the download
+  -- said of a cut or a part ("Directors.Cut", "cd1"). A file seen
+  -- before this column was made has it only while it still waits in a
+  -- queue.
+  , "ALTER TABLE files ADD COLUMN IF NOT EXISTS source_name TEXT"
+  , "UPDATE files SET source_name = original_name WHERE source_name IS NULL AND stage = 'staging'"
+  , subtitleAuditDdl
+  , runtimeAuditDdl
   ]
+
+-- | What `filebort subs-audit` found for each library file and each
+-- wanted language (Filebort.SubAudit): 'inside', 'beside', 'wrong' or
+-- 'missing'. tried_at is when subdl was last asked for it and had
+-- nothing that could be kept.
+subtitleAuditDdl :: ByteString
+subtitleAuditDdl = "CREATE TABLE IF NOT EXISTS subtitle_audit (\n  file_id    BIGINT NOT NULL REFERENCES files(file_id) ON DELETE CASCADE,\n  lang       TEXT NOT NULL,\n  state      TEXT NOT NULL,\n  path       TEXT,\n  detail     TEXT NOT NULL DEFAULT '',\n  checked_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),\n  tried_at   TIMESTAMPTZ,\n  PRIMARY KEY (file_id, lang)\n)"
+
+-- | What `filebort movie-runtimes` found for each library movie folder
+-- (Filebort.Runtimes).
+runtimeAuditDdl :: ByteString
+runtimeAuditDdl = "CREATE TABLE IF NOT EXISTS runtime_audit (\n  folder_checksum TEXT PRIMARY KEY,\n  tmdb_id         TEXT NOT NULL DEFAULT '',\n  title           TEXT NOT NULL DEFAULT '',\n  expected_sec    INTEGER,\n  actual_sec      INTEGER,\n  compared_sec    INTEGER,\n  verdict         TEXT NOT NULL,\n  part_no         INTEGER,\n  videos          INTEGER NOT NULL DEFAULT 1,\n  detail          TEXT NOT NULL DEFAULT '',\n  checked_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()\n)"

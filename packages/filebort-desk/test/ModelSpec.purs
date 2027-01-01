@@ -12,7 +12,7 @@ import Data.Either (Either(..))
 import Data.Foldable (foldl)
 import Data.Maybe (Maybe(..))
 import Data.Tuple (fst, snd)
-import Desk.Model (Action(..), Choice(..), Cmd(..), Col(..), Host(..), Sheet(..), State, Tab(..), initial, listKeys, marksOf, shared, update)
+import Desk.Model (Action(..), Choice(..), Cmd(..), Col(..), Host(..), Pane(..), Sheet(..), State, Tab(..), initial, listKeys, marksOf, shared, update, windowFor)
 import Desk.Wire (Rows, parse, render)
 import Effect (Effect)
 import Effect.Console (log)
@@ -180,6 +180,35 @@ main = do
     (told.picked == [] && Data.Array.take 3 told.log == [ "1 placed. 1 keep the show as a hint and need their season and episode said.", "File 11: Severance S2 E4", "File 12: no season and episode" ])
   check "what the page says is kept, newest first" (Data.Array.take 1 (fst (update (Favorite true) (fst (update (Marked "Marked as a favorite." (desk "")) shown)))).log == [ "Marked as a favorite." ])
   check "the console opens and closes" ((fst (update ToggleConsole shown)).console && not (fst (update ToggleConsole (fst (update ToggleConsole shown)))).console)
+
+  -- Lists that hold only what is in view (PageDrawsOnlyWhatIsSeen).
+  check "a list at its top holds its first rows" (windowFor 30 20 30000 0.0 800.0 1200000.0 == { first: 0, count: 100 })
+  check "a list scrolled down holds the rows in view and thirty either side, in steps of twenty"
+    (windowFor 30 20 30000 40000.0 800.0 1200000.0 == { first: 960, count: 100 })
+  check "a small scroll moves no window" (windowFor 30 20 30000 40200.0 800.0 1200000.0 == windowFor 30 20 30000 40000.0 800.0 1200000.0)
+  check "taller rows, as on a phone, are fewer in view and the window is smaller" ((windowFor 30 20 30000 0.0 800.0 3000000.0).count == 88)
+  check "a list with nothing in it has a window all the same" ((windowFor 30 20 0 0.0 0.0 0.0).first == 0)
+  let scrolled = fst (update (Scrolled RowsPane 40.0 80.0 120.0) listed)
+  check "scrolling on inside one window leaves the window as it is" ((fst (update (Scrolled RowsPane 41.0 80.0 120.0) scrolled)).wins == scrolled.wins && scrolled.rev == listed.rev)
+  let many = fst (update (GotTracks both.seq false (desk (track "a.flac" "s1" "music" <> "b.flac\ts2\tT\tA\t\\N\tAl\t1959\t\\N\tJazz\t1\t1\t2000\tflac\t44100\t16\t2\t900\t1000\t1\t0\t\\N\t1\t900\n"))) both)
+  check "near the end of what has come, more is asked for by itself"
+    (asked (snd (update (Scrolled RowsPane 0.0 80.0 80.0) many)) == [ "POST catalog/v1/query every\t1\noffset\t2\nlimit\t200\n" ])
+  check "with everything here, nothing more is asked for" (asked (snd (update (Scrolled RowsPane 0.0 80.0 80.0) listed)) == [])
+  let more = fst (update (GotTracks many.seq true (desk (track "c.flac" "s3" "Jazz"))) (fst (update More many)))
+  check "more rows arriving leave the list where it was scrolled" (more.rev.rows == many.rev.rows && more.rev.win /= many.rev.win && length more.tracks == 3)
+  let genres = fst (update (GotValues Genre both.seq (desk "Jazz\t2\nmusic\t5\n")) both)
+  check "a column that holds what it held is not drawn again"
+    ((fst (update (GotValues Genre genres.seq (desk "Jazz\t2\nmusic\t5\n")) genres)).rev.genre == genres.rev.genre)
+  check "a column that holds something else is drawn again from its top"
+    ((fst (update (GotValues Genre genres.seq (desk "Jazz\t3\n")) genres)).rev.genre /= genres.rev.genre)
+  check "choosing a value changes how it looks and does not draw its column again"
+    ((fst (update (Pick Genre (Is "Jazz")) genres)).rev.genre == genres.rev.genre && (fst (update (Pick Genre (Is "Jazz")) genres)).rev.sel /= genres.rev.sel)
+  check "the list coming again after a batch stays where it was scrolled" (relisted.rev.rows == finished.rev.rows)
+  let typedQ = update (TypeQ "mi") both
+  check "typing in Find waits" (asked (snd typedQ) == [ "AFTER 350" ])
+  check "when the typing has stopped the list is asked for again"
+    (length (asked (snd (update (Paused (fst typedQ).typing) (fst typedQ)))) == 4)
+  check "a letter typed since then puts that off" (asked (snd (update (Paused (fst typedQ).typing) (fst (update (TypeQ "mil") (fst typedQ))))) == [])
 
   -- Taking out.
   let review = after [ Go ReviewTab ] both

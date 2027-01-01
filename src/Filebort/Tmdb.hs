@@ -58,6 +58,8 @@ data Series = Series
   { sId :: !Int
   , sName :: !Text
   , sFirstAired :: !(Maybe Int)
+  , sSeasons :: ![Int]
+  -- ^ the numbers of its seasons, the specials (season 0) left out
   }
   deriving stock (Eq, Show)
 
@@ -183,7 +185,11 @@ seriesFrom body = do
   doc <- parsed body
   ident <- maybe (Left "TMDB's show has no id") Right (int "id" doc)
   let name = str "name" doc
-  if T.null name then Left "TMDB's show has no name" else Right (Series ident name (releaseYear (str "first_air_date" doc)))
+      listed = [ n | s <- list [ "seasons" ] doc, Just n <- [ int "season_number" s ], n >= 1 ]
+      -- a show's body always lists its seasons; one kept from before
+      -- that was read is counted by number_of_seasons
+      seasons = if null listed then [ 1 .. fromMaybe 0 (int "number_of_seasons" doc) ] else listed
+  if T.null name then Left "TMDB's show has no name" else Right (Series ident name (releaseYear (str "first_air_date" doc)) seasons)
 
 seasonFrom :: ByteString -> Either String [(Int, Text)]
 seasonFrom body = do

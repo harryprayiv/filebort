@@ -694,7 +694,13 @@ rule ResolveEpisode {
     -- Tv.Tmdb.scoreShow, pickBestShow
     ensures: season and episodes = the file's name read as S01E02, S01E01E02, S01E01-02, 1x04,
              "S01 E02", "Season 1 Episode 2"; else the nearest folder naming a season with
-             401, "Ep 5", "1of6" or a leading number in the file's name; else unresolved
+             401, "Ep 5", "1of6" or a leading number in the file's name; else EpisodeWithoutSeason;
+             else unresolved
+    ensures: a marker is read the same inside brackets: [1x03], (S01E03), {S01E03}
+    ensures: these are a season and an episode too (Episode.refOf, EpisodeForms below):
+             S01-E03, S01EP03, "S01 EP03", "Se01 Ep03", S01E03+E04, S01E03&E04, 1x03x04,
+             1x03-1x04, S01E03a, "S2 - 03", Season1 Episode3, and the season and episode
+             words of French, German, Italian and Spanish
     ensures: the show =
         the TMDB id in a tvshow.nfo beside the file or in the top folder   (100, "nfo_id")
         else {tmdb-N} or {tmdbid-N} in any folder of the path               (100, "folder_tag")
@@ -707,6 +713,67 @@ rule ResolveEpisode {
     -- before asking TMDB. There is no table yet, so TMDB is asked.
     -- DIFFERS: here a file is resolved before it is read, so a file that
     -- is no episode costs no checksum. uniDork probed everything first.
+}
+
+rule EpisodeForms {
+    -- NOT uniDork's. Asked for on 2027-01-01: "1x03 ... as well as all other common ways
+    -- that movie rippers tend to name serial content".
+    -- What was found by trying 70 forms on the parser as ported (test/EpisodeSpec.hs has
+    -- every one): 1x03 was already read wherever it stood between dots, spaces or
+    -- underscores, and was NOT read in brackets, "[1x03]" and "(1x03)", because a name is
+    -- split at dots, underscores and spaces only and the bracket stayed on the token.
+    -- 42 of the 70 were not read.
+    ensures: a form with a season in it is read wherever a file is: in the sorter, in tv-probe's
+             hints, in tv-resolve and in `filebort plan tv`
+    ensures: a title has a release group's leading "[Group]" and a trailing dash taken off
+    -- Tried 2027-01-01: the 70 forms again, 48 now read with a season, 14 more as an
+    -- episode without one, 8 not read; 20 movie names ("Se7en.1995", "Blade.Runner.2049.2017",
+    -- "The.Godfather.Part.2.1974", "Rocky - 4 - 1985") read as no season and episode.
+    -- Through the real stages, tv-probe, tv-resolve and tv-rename --dry-run, with a
+    -- one-season show kept in the test database:
+    --   "[Group] Chernobyl - 03 [1080p][ABCD1234].mkv"  ->  S01E03
+    --   "Chernobyl.Part.2.mkv"                          ->  S01E02
+    --   "Chernobyl [1x04] The Happiness.mkv"            ->  S01E04
+    --   "Chernobyl.S01-E05.mkv"                         ->  S01E05
+    --   "Severance - 03.mkv"                            ->  unresolved, two seasons, with the
+    --                                                       tv-assign command to say it
+    -- NOT READ, each for a reason:
+    --   "Show.103.Title"       three digits with no season folder: it is also a title's number
+    --   "Show.1.03.Title", "Show.#1.3", "Show 1-03", "Show.S01.03"
+    --                          also a version, a date or a number in the title
+    --   "Show.S01.D01"         a disc of a season, not an episode
+    --   "Show.2024.03.15"      a date. TMDB is not asked by air date here. NOT BUILT.
+    --   "Show.E103", "Ep.103"  read as episode 103 with no season, never as season 1 episode 3
+}
+
+rule EpisodeWithoutSeason {
+    -- NOT uniDork's, which left such a file unresolved.
+    when: a file in the TV queue has an episode in its name and no season anywhere:
+          "Show - 03", "[Group] Show - 03v2 [1080p]", "Show E03", "Show Ep03", "Show Episode 3",
+          "Show Part 3", "Show 3of6", "Show (3 of 6)"
+    ensures: the show is found as for any episode, the title being what stands before the number
+    ensures: when TMDB's show has exactly one season that is not the specials, the file is
+             that season's episode
+    ensures: when it has more than one, the file is unresolved and said with the show and the
+             number of seasons: a number alone does not say which season, and a wrong guess
+             files an episode under another's name
+    -- A person then says the season on the desk or with `filebort tv-assign`.
+    -- NOT BUILT: absolute numbering ("One Piece - 1071") counted through the seasons.
+}
+
+rule SortSeesARun {
+    -- NOT uniDork's. Sort.kindOf.
+    when: a download has three or more videos, every one with an episode and no season in its
+          name, all before the same title, no two with the same number, and no two with
+          different years in their names
+    ensures: the download is TV
+    ensures: "Part 3" and "Pt 3" do not count here: "The Godfather Part 2" is a movie. They
+             count once a file is in the TV queue (EpisodeWithoutSeason).
+    -- Before this a season of "[Group] Show - 03 [1080p]" files was sorted as movies.
+    -- A RISK LEFT IN: three films named "Rocky - 1", "Rocky - 2", "Rocky - 3" with no
+    -- years, in one download, are sorted as TV. In the TV queue they are then renamed
+    -- only if TMDB has a one-season show of that title with those episodes; otherwise
+    -- they wait there and are said.
 }
 
 rule Name {
@@ -779,6 +846,149 @@ rule Subtitles {
              before one that is. It is saved as base.lang.format.
     ensures: a wait of UNIDORK_TUNE_SUB_DELAY_MS before each question, and up to two more tries, each
              after four times the wait, when the answer says "too fast"
+    -- DIFFERS since 2027-01-01, in both the rename stage and movie-subs: a language the
+    -- video carries inside as a stream is not fetched; and up to three of subdl's files
+    -- are read against the video (SubtitleRead) and the first with nothing wrong is the
+    -- one saved, where uniDork saved the first it was given. Tried through the real
+    -- movie-rename with the stand-in: the file for a longer cut was passed over and the
+    -- next one saved.
+}
+
+rule SubtitleRead {
+    -- NOT uniDork's. Filebort.SubCheck, pure.
+    ensures: a subtitle file of text (.srt, .vtt, .ass, .ssa, .smi is not read) is read for its
+             cues: how many, when the first starts, when the last ends, and its words
+    ensures: it FITS a video when its last cue ends no later than 90 seconds after the video
+             does, and no earlier before its end than a quarter of the video's length, or
+             three minutes when a quarter is less than that
+    -- The numbers are chosen, not measured: a subtitle made for a longer cut runs past
+    -- the end, and one made for a shorter cut or for part 1 of 2 stops far short. Credits
+    -- carry no cues, so a subtitle that fits still stops minutes before the end.
+    -- (First written as "the later of 25 minutes and a quarter", which let any subtitle
+    -- pass for a 22 minute episode.)
+    ensures: its language is told from its words: by script for Thai, Japanese, Korean, Chinese,
+             Russian, Ukrainian, Greek, Hebrew, Arabic and Hindi; by the commonest short words
+             for English, Spanish, French, German, Italian, Portuguese and Dutch; any other
+             language is not judged
+    ensures: a subtitle is WRONG when it has fewer than 20 cues, does not fit, or its words are
+             of a language that can be told and is not the one its name says; an empty file
+             has no cues and is WRONG
+    ensures: a language is told only from sixty words or more, and only when one language's
+             common words are a fifth more than any other's; otherwise it is not judged
+    -- NOT CHECKED, and not checkable from the file: whether the cues are in time with the
+    -- speech. A subtitle a second late throughout passes.
+    ensures: a picture subtitle (.sub with .idx, .sup) is present and not judged
+}
+
+rule SubtitleAudit {
+    -- NOT uniDork's, whose movie-subs looked at the buffer only and at no TV.
+    when: `filebort subs-audit`
+    ensures: every movie and every episode file in the library (files of stage 'library') is
+             looked at, and no file is written, moved or fetched
+    ensures: for each language of FILEBORT_TUNE_SUB_LANGS it is one of
+                 inside    the video carries a subtitle stream tagged with the language
+                 beside    a file "base.LANG.*" is beside it and is not WRONG
+                 wrong     one is beside it and is WRONG, with why
+                 missing   neither
+    ensures: a file named as forced ("base.en.forced.srt") is no subtitle of the whole video
+             and is not counted; a file that names no language ("base.srt") counts for the
+             language its words are
+    ensures: the answers replace the file's rows in subtitle_audit, so the table is the
+             library as last looked at; a file no longer in the library loses its rows
+    ensures: the count of each answer is said for movies and for TV, and the first --show=N
+             (20) that are wrong or missing
+    -- Tried 2027-01-01 on a library made for it, ten movie folders indexed by the real
+    -- movie-index and four episodes put there by the real TV stages: a stream tagged eng
+    -- inside the video (inside); a Spanish file that fits (beside); a file for a cut 25
+    -- minutes longer, one that stops 35 minutes short, a ".es.srt" of English words, a
+    -- ".en.srt" of Spanish words, one of 5 cues and one empty (each wrong, with that
+    -- reason); a file with no language in its name and English words (beside for en); a
+    -- forced file (not counted). Every answer was the one expected.
+}
+
+rule SubtitleFetch {
+    -- NOT uniDork's for the library and for TV; subdl's search for a movie is uniDork's.
+    when: `filebort subs-fetch [--dry-run] [--limit=N] [--replace-wrong]`
+    requires: a subdl key, and a subs-audit since the library last changed
+    ensures: for each file and language the audit calls missing, subdl is asked: a movie by
+             its IMDB id, else its TMDB id; an episode by its show's TMDB id, with
+             type=tv, season_number and episode_number (the first episode of a file of two)
+    ensures: up to three of subdl's files for the language are tried in its order, .srt
+             first and not for the hard of hearing first; each is read (SubtitleRead)
+             against the video's length BEFORE it is kept, and the first that is not WRONG
+             is written as base.LANG.format. One that is WRONG is not written.
+    ensures: --limit=N (50) files are asked about in one run, since subdl allows a key a
+             number of downloads a day; the rest are there for the next run
+    ensures: a language asked for and not had is not asked for again for thirty days, unless
+             the audit finds something else for it in between; so each run goes on through
+             the library and does not ask about the same first files
+    ensures: one movie is asked about once in a run however many copies of it the library
+             has, and a file of subdl's is fetched once
+    ensures: with --replace-wrong a subtitle the audit calls wrong is renamed to its own
+             name with ".wrong" after it, once a good one has been written in its place;
+             without it a wrong one is left and its language is not fetched
+    ensures: subdl saying no (its "status" false) is said with its reason and is not
+             "not found"; the run stops there and marks nothing it asked for as tried
+    -- uniDork's reader took a refusal for an empty answer, so a bad key or a spent day's
+    -- allowance read as "not found" for every movie.
+    ensures: --dry-run says what would be asked and asks nothing
+    -- Tried 2027-01-01 against a stand-in for subdl that answers from files: the requests
+    -- are type=movie with imdb_id or tmdb_id, and type=tv with tmdb_id, season_number and
+    -- episode_number; of two English files the one for a longer cut was not kept and the
+    -- second was; a whole film's subtitle was not kept for either half of a movie in two
+    -- files; of a season pack's files the one of the episode asked for was taken; with
+    -- --replace-wrong five wrong files were renamed ".wrong" and replaced, and one with
+    -- nothing right on offer was left as it was; a refusal stopped the run; a second run
+    -- straight after asked nothing.
+    -- NOT TRIED against subdl itself: the sandbox cannot reach it. The requests and the
+    -- shape of its answers are written from https://subdl.com/api-doc as read on
+    -- 2027-01-01.
+}
+
+rule RuntimeAudit {
+    -- NOT uniDork's. Asked for on 2027-01-01, with "maybe a dry run first just for the
+    -- database to have correct data".
+    when: `filebort movie-runtimes [--show=N]`
+    ensures: nothing is written but the table runtime_audit, which is emptied and filled:
+             no file, no NFO, no edition and no version is touched
+    ensures: every movie folder in library_movies is judged by its video's length as it
+             plays against TMDB's runtime, or the NFO's when TMDB has none. A copy at 25
+             frames a second is also tried slowed by 25 over 23.976, as a film sped up for
+             PAL, and the nearer of the two is the length compared:
+                 fits       within the greater of 4 minutes and 3 percent
+                 cut        outside that, and its downloaded name says which cut
+                            (director, extended, unrated, theatrical, ultimate, final cut,
+                            remaster, imax)
+                 part       one file of a movie in several. Found by length: copies of one
+                            movie that are each too short, of one width, height and codec,
+                            and together fit. Or by name (cd1, disc 2, part 1, pt2, 1of2)
+                            when the others are not there or do not add up.
+                 short      shorter, by how much; under 60 percent is said as
+                            "maybe a part, a sample or another title"
+                 long       longer, by how much
+                 unknown    TMDB has no runtime, or the file has no probe
+    ensures: a folder holding more than one video is said with how many: the index reads
+             the first video of a folder and knows nothing of the others. When two or more
+             of them are named as parts, each is measured by ffprobe alone, with no
+             checksum, and the folder is judged by their sum.
+    ensures: the name looked at is the one a file was downloaded under where the database
+             has it (files.source_name, kept from 2027-01-01 on: a rename and a move write
+             over original_name), else the name it has now
+    -- So for a movie the renamer named before that day, a cut or a part can no longer be
+    -- told from its name, and parts are found by their lengths alone.
+    ensures: copies at 29.97 frames a second or more that belong to a movie with several
+             copies are counted and said: they are the ones the versions stage labels wrong
+    ensures: the counts are said, and the first --show=N (30) that do not fit
+    -- Tried 2027-01-01 on the library made for the subtitle audit: two-hour copies at 2,
+    -- 25 (115 minutes, sped up) and 30 frames a second fit; two copies of 59 and 61
+    -- minutes of one shape were parts that together fit; a folder with "cd1" and "cd2" of
+    -- 45 minutes each fit as 90; a 67 minute copy of a 100 minute film was short; a file
+    -- downloaded as "Directors.Cut" was a cut, 15 minutes over; a movie with no runtime
+    -- and a folder with no TMDB id were unknown. No file in the library was changed by
+    -- the run (find -newer: none).
+    -- WHAT TMDB KNOWS: one runtime for a movie. It has no list of a movie's cuts with
+    -- their lengths, so "every known cut" here is the cuts the library's own copies and
+    -- their names show. NOT BUILT: another source of cut lengths.
 }
 
 rule Index {
@@ -804,6 +1014,23 @@ rule Versions {
              when no runtime is known; the default version is the best copy of the standard edition
     ensures: two editions whose lengths round to one minute have one key, and the later is left out
              (uniDork's insert fails on the key)
+    -- KNOWN WRONG, found on 2027-01-01, and NOT changed yet, because movie-nfo stamps
+    -- what this stage decides into the NFOs Kodi reads and the owner asked for the
+    -- numbers first (RuntimeAudit gives them):
+    --   1. A movie in two files (cd1, cd2) is two folders of one TMDB id, so its parts
+    --      are taken for two copies and each is labelled a cut of its own length,
+    --      "Alternate Cut (58min)". By reading the code.
+    --   2. A folder with two videos is known by its first alone (Library.videoOf). By
+    --      reading the code.
+    --   3. "Brought to film speed" multiplies every length by its frame rate over
+    --      23.976. That is right for a film sped up to 25 frames for PAL and wrong for
+    --      everything else: one two-hour cut at 23.976, 29.97 and 50 frames a second
+    --      came out of clusterByCut and analyze as three editions, "Standard Cut
+    --      (120min)", "Extended Cut (150min)" and "Extended Cut (250min)". Tried in the
+    --      repl and through the real movie-versions on the test library.
+    --   4. The cut a copy is named for ("Director's Cut") is looked for in
+    --      files.original_name, which a rename and a move write over with the library
+    --      name, so it is only ever found for a file indexed where it lay.
 }
 
 rule Stamp {

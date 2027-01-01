@@ -6,7 +6,7 @@ import Data.ByteString.Char8 qualified as B
 import Data.IORef
 import Data.List (isInfixOf, sort)
 import Data.Text (Text)
-import Filebort.Naming (Movie (..))
+import Filebort.Naming (Job (..), Movie (..))
 import Filebort.Plan
 import Filebort.Release (Candidate (..))
 import Filebort.Resolve
@@ -28,9 +28,9 @@ tmdb asked =
   Api
     { searchMovies = \t y -> note ("search movie " <> show t <> " " <> show y) >> pure (Right (if t == "The Matrix" then [ matrix, Candidate 604 "The Matrix Reloaded" "The Matrix Reloaded" "2003-05-15" 5 ] else if t == "Twins" then [ Candidate 1 "Twins" "Twins" "1988-12-09" 4, Candidate 2 "Twins" "Twins" "1988-01-01" 3 ] else []))
     , movieDetails = \i -> note ("movie " <> show i) >> pure (if i == 603 then Right (Movie 603 (Just "tt0133093") "The Matrix" (Just 1999) 136) else if i == 2 then Right (Movie 2 Nothing "Twins" (Just 1988) 84) else if i == 1 then Right (Movie 1 Nothing "Twins" (Just 1988) 107) else Left "no")
-    , searchShows = \t -> note ("search show " <> show t) >> pure (Right [ Candidate 95396 "Severance" "Severance" "2022-02-17" 80 | t == "Severance" ])
-    , showDetails = \i -> note ("show " <> show i) >> pure (if i == 95396 then Right (Series 95396 "Severance" (Just 2022)) else Left "no")
-    , seasonOf = \_ n -> pure (if n == 2 then Right [ (1, "Hello, Ms. Cobel"), (3, "Who Is Alive?") ] else Left "TMDB has nothing there (404)")
+    , searchShows = \t -> note ("search show " <> show t) >> pure (Right ([ Candidate 95396 "Severance" "Severance" "2022-02-17" 80 | t == "Severance" ] <> [ Candidate 87108 "Chernobyl" "Chernobyl" "2019-05-06" 70 | t == "Chernobyl" ]))
+    , showDetails = \i -> note ("show " <> show i) >> pure (if i == 95396 then Right (Series 95396 "Severance" (Just 2022) [ 1, 2 ]) else if i == 87108 then Right (Series 87108 "Chernobyl" (Just 2019) [ 1 ]) else Left "no")
+    , seasonOf = \i n -> pure (if i == 87108 && n == 1 then Right [ (1, "1:23:45"), (2, "Please Remain Calm"), (3, "Open Wide, O Earth") ] else if i == 95396 && n == 2 then Right [ (1, "Hello, Ms. Cobel"), (3, "Who Is Alive?") ] else Left "TMDB has nothing there (404)")
     , findShowByImdb = \_ -> pure (Left "no")
     }
   where
@@ -219,6 +219,32 @@ spec = describe "planning a rename" $ do
         moved `shouldBe` True
         readFile (to <> "/movie.mkv") `shouldReturn` "the film"
         doesDirectoryExist from `shouldReturn` False
+
+  -- .inference/filebort.allium, EpisodeWithoutSeason
+  it "takes an episode with no season for the one season a show has, and for none when it has several" $ do
+    asked <- newIORef []
+    let none = ShowHint Nothing Nothing Nothing Nothing
+    one <- resolveEpisode (tmdb asked) "[Group] Chernobyl - 03 [1080p].mkv" "/q/[Group] Chernobyl - 03 [1080p].mkv" none
+    one `shouldBe` EpisodeResolved 87108 (Job "Chernobyl" (Just 2019) 1 [ (3, "Open Wide, O Earth") ]) 40 "title_year"
+    part <- resolveEpisode (tmdb asked) "Chernobyl.Part.2.mkv" "/q/Chernobyl.Part.2.mkv" none
+    part `shouldBe` EpisodeResolved 87108 (Job "Chernobyl" (Just 2019) 1 [ (2, "Please Remain Calm") ]) 40 "title_year"
+    several <- resolveEpisode (tmdb asked) "Severance - 03.mkv" "/q/Severance - 03.mkv" none
+    several `shouldBe` SeasonUnknown 95396 "Severance" [ 3 ] 2
+    -- a season's folder still says the season
+    inFolder <- resolveEpisode (tmdb asked) "Severance - 03.mkv" "/q/Severance/Season 2/Severance - 03.mkv" none
+    inFolder `shouldBe` EpisodeResolved 95396 (Job "Severance" (Just 2022) 2 [ (3, "Who Is Alive?") ]) 40 "title_year"
+
+  -- .inference/filebort.allium, SortSeesARun
+  it "takes three or more files numbered under one title for TV, and not a movie in parts" $ do
+    let big names = [ (n, 400000000) | n <- names ]
+    classify 50000000 (big [ "[Group] Show - 01 [1080p].mkv", "[Group] Show - 02 [1080p].mkv", "[Group] Show - 03 [1080p].mkv" ]) `shouldBe` IsTv
+    classify 50000000 (big [ "Doc.1of3.mkv", "Doc.2of3.mkv", "Doc.3of3.mkv" ]) `shouldBe` IsTv
+    classify 50000000 (big [ "Show [1x01].mkv" ]) `shouldBe` IsTv
+    classify 50000000 (big [ "Show - 01.mkv", "Show - 02.mkv" ]) `shouldBe` IsMovie
+    classify 50000000 (big [ "Epic.Part.1.mkv", "Epic.Part.2.mkv", "Epic.Part.3.mkv" ]) `shouldBe` IsMovie
+    classify 50000000 (big [ "Rocky - 1 - 1976.mkv", "Rocky - 2 - 1979.mkv", "Rocky - 3 - 1982.mkv" ]) `shouldBe` IsMovie
+    classify 50000000 (big [ "Show - 01.mkv", "Show - 02.mkv", "Other - 03.mkv" ]) `shouldBe` IsMovie
+    classify 50000000 (big [ "Show - 01.mkv", "Show - 01v2.mkv", "Show - 02.mkv" ]) `shouldBe` IsMovie
 
   it "judges a download whole: by where most of its bytes are, and TV by an episode in a name" $ do
     classify 50000000 [ ("01 Track.flac", 30000000), ("02 Track.flac", 28000000), ("cover.jpg", 400000) ] `shouldBe` IsMusic

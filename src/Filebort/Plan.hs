@@ -185,7 +185,10 @@ showHint root video = do
     ShowHint
       { sTitle = case parseEpisodeName name >>= titlePrefix of
           Just t -> Just t
-          Nothing -> fst <$> folderParse
+          Nothing -> case fst <$> folderParse of
+            Just t -> Just t
+            -- a file by itself in the queue, "Show - 03.mkv"
+            Nothing -> looseEpisode name >>= lTitle
       , sYear = folderParse >>= snd
       , sTmdb = ident
       , sImdb = imdb
@@ -415,3 +418,4 @@ planEpisodes o api format intake buffer = case splitTvFormat format of
         ShowDetailsFailed ident why -> unresolved tally ("TMDB show " <> show ident <> " could not be read: " <> why)
         SeasonFailed ident s why -> unresolved tally ("TMDB show " <> show ident <> " season " <> show s <> " could not be read: " <> why)
         EpisodeMissing ident s eps -> unresolved tally ("TMDB show " <> show ident <> " season " <> show s <> " has no episode " <> show eps)
+        SeasonUnknown ident series eps seasons -> unresolved tally ("its name gives episode " <> show eps <> " and no season, and TMDB show " <> show ident <> " (" <> T.unpack series <> ") " <> seasonsSaid seasons)

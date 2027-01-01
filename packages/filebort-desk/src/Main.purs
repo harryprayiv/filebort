@@ -27,5 +27,8 @@ main = do
       Ref.write after held
       shown.push after
       for_ asks (run dispatch)
-  runInBody (app dispatch shown.event)
+  -- The row that last had the focus, for the lists that draw only the
+  -- rows in view (Desk.View.keepFocus).
+  focused <- Ref.new ""
+  runInBody (app dispatch focused shown.event)
   dispatch Start

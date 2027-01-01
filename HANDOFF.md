@@ -782,6 +782,40 @@ Not done in that pass, and asked for: anything in nixtune (the heart and flag, a
 
 Asked for in that message and not built: editing which copies of a movie Kodi shows together as versions. `Filebort.Versions` and the `movie-versions` and `movie-nfo` stages make those for files the renamer named; nothing in the desk reads or writes them, and a copy from before the renamer is not in its table. Read `src/Filebort/Versions.hs` and `Library.hs` first.
 
+### The fifth pass, 2027-01-01
+
+Harry: the page felt sluggish and looked bad on his phone; take nixtune's lists as the model.
+
+- The three columns, the track list and the card lists draw only what is in view (rule `PageDrawsOnlyWhatIsSeen`). `Desk.Model.windowFor` is nixtune's `sliceFor` with the row height left to the stylesheet: it works from how far the list is scrolled as a share of its height. `Desk.View.windowOf` draws the window between two spacers whose height is a multiple of the list's `--pitch`. Cards are held twelve to a group and windowed by groups; `desk.css` works a group's height out from the list's width.
+- More tracks and movies come by scrolling (`Scrolled` in the model). There is no "Show more" button.
+- A column is redrawn only when its values change (`column` in the model), and a chosen value changes class through `rev.sel`.
+- Find searches 350 ms after the last letter (`TypeQ`, `Paused`). The Find button is gone; Enter still searches at once.
+- `Desk.View.keepFocus` gives a redrawn row its focus back, through Deku's `Self` attribute and a zero timeout. The key of the focused row is a `Ref` made in `Main`, outside the state.
+- The page is a shell as tall as the screen; on a narrow screen the columns are swiped between, a track is two lines, and what is chosen is a sheet at the foot (rule `PageFitsAPhone`).
+- The desks' database sessions have JIT off (`Marks.prepare`). That alone took a page of movies from 0.43 s to 0.02 s.
+
+### The sixth pass, 2027-01-01: the renamer
+
+Harry asked for four things and for manuals: read `1x03` and every other common form of an episode's name; go back through the movie and TV libraries for subtitles that are there and correct; find movies whose length differs from the expected one, with multi-part movies in mind, as a dry run that only gives the database correct data first; and whether the naming schemes are configurable.
+
+- **Episode names** (`Filebort.Episode`: `refOf`, `looseEpisode`; rules `EpisodeForms`, `EpisodeWithoutSeason`, `SortSeesARun`). `1x03` was already read between dots or spaces and was not read in brackets. Of 70 forms tried, 28 were read before and 62 are now. A name with an episode and no season ("Show - 03", "Part 3", "3of6") is that episode of the show's one season, and waits with a `tv-assign` command said when the show has several (`Resolve.SeasonUnknown`). `Tmdb.Series` has the show's season numbers for that. The sorter takes three or more files numbered under one title for TV.
+- **Subtitles** (`Filebort.SubCheck`, pure; `Filebort.SubAudit`; rules `SubtitleRead`, `SubtitleAudit`, `SubtitleFetch`). `filebort subs-audit` writes the table `subtitle_audit` and no file. `filebort subs-fetch` asks subdl for what is missing, movies and episodes, and reads each file against the video before keeping it. The rename stage and `movie-subs` now check the same way and no longer fetch a language the video carries inside. subdl saying no is said with its reason; uniDork's reader took it for "not found".
+- **Runtimes** (`Filebort.Runtimes`; rule `RuntimeAudit`). `filebort movie-runtimes` writes the table `runtime_audit` and nothing else.
+- **`files.source_name`**: the name a file was downloaded under, kept from now on. `original_name` is written over by a rename and a move.
+- **Naming schemes**: they are configurable and were before this pass. `services.filebort.video.movies.format` and `tv.format` (`FILEBORT_FORMAT_MOVIE`, `FILEBORT_FORMAT_TV`); blade sets neither, so it runs on the defaults, which are uniDork's. Music names are not configurable: `Nixtune.Catalog.Name` is the Picard script, in code.
+- **`docs/MANUAL.md`** is new: how to use filebort, by task.
+
+Found and NOT changed, because `movie-nfo` stamps what `movie-versions` decides into the NFOs Kodi reads, and Harry asked for the numbers first. They are in the spec under `Versions`:
+
+1. The parts of a movie in two files are taken for two cuts.
+2. A folder with two videos is known by its first.
+3. `Versions.normalizedSeconds` multiplies a length by its frame rate over 23.976, so a copy at 29.97 frames a second is labelled "Extended Cut (150min)" beside a 120 minute copy of the same cut. Measured.
+4. The cut a copy is named for is looked for in `original_name`, which the move has written over.
+
+`filebort movie-runtimes` on blade says how many copies each of these touches. The fix is `Versions.analyze` taking lengths the way `Runtimes.compared` does, parts as one copy, and `source_name` for the cut's name.
+
+Not tried: subdl itself (a stand-in answered from files), Harry's library, and a date-named daily show, which is not read at all.
+
 Not built, in the order I would take them: the heart and the flag on nixtune's own page (the music desk's `/v1/mark` is what it would call, through the room's nginx as the api is); the way back through the renamer for a library file whose match was wrong; windowed lists in the page; editing a movie's NFO; a label written into a file's tags.
 
 ## Where things are
@@ -791,7 +825,7 @@ Not built, in the order I would take them: the heart and the flag on nixtune's o
 - `app/FilebortMain.hs`: the verbs of both sides, the pipelines, the video settings.
 - `src/Filebort/`: movies and TV. `Stages` (probe, resolve, rename, sweep, move), `Library` (index, versions, nfo), `Subdl`, `Art`, `Upkeep` (pending, status, backup, repath), `Recheck` (check-names), `Keys` (keys), `Database` and `Tables` (uniDork's schema and statements), `Tmdb`, `Fetch` (curl, with keys kept off the command line), and the pure parts: `Release`, `Episode`, `Naming`, `Format`, `Resolve`, `Versions`, `Index`, `Nfo`, `Xml`, `VideoFacts`, `LocalSubs`, `Plan`.
 - `src/Nixtune/Catalog/`: music, 28 modules, a copy of nixtune's catalog under the names they have there. `Catalog` (the resident program and its stages), `Settings` (the flags), `Schema` (the tables), `Shelve`, `Name`, `Identify`, `Hear`, `Retag`, `Tidy` (putting new music away and naming it), `Verify`, `Ask`, `Print`, `Verdict` (checking a file's sound against its tags), `Analyse`, `Sound`, `Levels` (measuring), `Api` and `Report` (what a player and Prometheus read), `Machine`, `Pace` (how hard it works), and the tools: `Probe`, `Walk`, `Psql`, `Child`, `Json`, `Flac`, `Crc`, `Ascii`.
-- `test/`: 464 examples. `DeskSpec.hs` is the desk's: marks, edit requests, tag edits' pure parts, and where a quarantined video is held.
+- `test/`: 504 examples. `AuditSpec.hs` is the sixth pass's: subtitles read and judged, the audit's answers, the runtime verdicts. `DeskSpec.hs` is the desk's: marks, edit requests, tag edits' pure parts, and where a quarantined video is held.
 - `packages/filebort-desk/`: the desk's page (PureScript, Deku), with its own `default.nix`, `purs.nix`, `spago.yaml` and `spago.lock`.
 - `nix/module/filebort.nix`: the one module. It imports `music.nix` (`services.filebort.music`), `video.nix` (`services.filebort.video`) and `desk.nix` (`services.filebort.desk`), holds `services.filebort.package`, and puts the one `filebort` command on the PATH.
 - `.inference/filebort.allium`: the spec, the decisions, the plan, the test results. `.inference/filebort-music.allium`: the music half's spec. `.inference/filebort-desk.allium`: the desk's.

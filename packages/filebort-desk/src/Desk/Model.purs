@@ -9,6 +9,7 @@ module Desk.Model
   , FileInfo
   , Found
   , Waiting
+  , Win
   , Caps
   , Choice(..)
   , Cmd(..)
@@ -22,6 +23,7 @@ module Desk.Model
   , MarkRow
   , Movie
   , Offer
+  , Pane(..)
   , Pending
   , Series
   , Sheet(..)
@@ -37,11 +39,13 @@ module Desk.Model
   , shared
   , stillsAt
   , update
+  , windowFor
   ) where
 
 import Prelude
 
 import Data.Array (all, catMaybes, drop, elem, filter, find, findIndex, index, length, nub, null, reverse, slice, sort, take)
+import Data.Int (ceil, floor, toNumber)
 import Data.Int as Int
 import Data.String (Pattern(..), Replacement(..), replaceAll, split, trim)
 import Data.String as String
@@ -80,6 +84,35 @@ derive instance Eq Tab
 data Col = Genre | Artist | Album
 
 derive instance Eq Col
+
+-- | A list with a scroll of its own: the three columns and the rows.
+data Pane = GenrePane | ArtistPane | AlbumPane | RowsPane
+
+derive instance Eq Pane
+
+-- | The rows of a list that are in the page: from `first`, `count` of
+-- | them. The rest are stood for by two spacers.
+type Win = { first :: Int, count :: Int }
+
+-- | The window at the start of a list.
+atStart :: Win
+atStart = { first: 0, count: 80 }
+
+-- | Which rows to hold for a list of `total` rows of one height,
+-- | scrolled to `at` of its `full` height with `seen` of it in view:
+-- | the rows in view and `over` either side. The window moves `stride`
+-- | rows at a time, so a small scroll draws nothing again. How tall a
+-- | row is, is not asked: it is the list's height over its rows, so the
+-- | stylesheet is free to make rows taller on a phone.
+windowFor :: Int -> Int -> Int -> Number -> Number -> Number -> Win
+windowFor over stride total at seen full
+  | total <= 0 || full <= 0.0 = { first: 0, count: 2 * over + stride + 20 }
+  | otherwise =
+      let
+        pitch = full / toNumber total
+        firstSeen = floor (at / pitch)
+      in
+        { first: max 0 (((firstSeen - over) / stride) * stride), count: ceil (seen / pitch) + 2 * over + stride }
 
 -- | What a column narrows the list to: anything, files whose tag says
 -- | nothing, or one value.
@@ -216,6 +249,13 @@ type State =
   , seq :: Int
   , loading :: Boolean
   , said :: String
+  -- How many times Find has been typed in, so that a search waits for
+  -- the typing to stop.
+  , typing :: Int
+  -- The list is being asked for again as it is, and is to stay where
+  -- it was scrolled when the answer comes.
+  , quiet :: Boolean
+  , wins :: { genre :: Win, artist :: Win, album :: Win, rows :: Win }
   -- Everything the page has said, newest first, and whether the panel
   -- that shows it is open.
   , log :: Array String
@@ -256,7 +296,7 @@ type State =
   -- Which part of the page has to be drawn again. A part is drawn when
   -- its number changes, and typing changes none of them, so a box
   -- being typed in is never replaced under the cursor.
-  , rev :: { nav :: Int, cols :: Int, rows :: Int, pick :: Int, panel :: Int, batch :: Int, detail :: Int, found :: Int, big :: Int, sheet :: Int, review :: Int, console :: Int }
+  , rev :: { nav :: Int, genre :: Int, artist :: Int, album :: Int, sel :: Int, win :: Int, rows :: Int, pick :: Int, panel :: Int, batch :: Int, detail :: Int, found :: Int, big :: Int, sheet :: Int, review :: Int, console :: Int }
   }
 
 initial :: State
@@ -269,6 +309,9 @@ initial =
   , seq: 0
   , loading: false
   , said: "Asking the library what it holds."
+  , typing: 0
+  , quiet: false
+  , wins: { genre: atStart, artist: atStart, album: atStart, rows: atStart }
   , log: []
   , console: false
   , genre: Any
@@ -300,7 +343,7 @@ initial =
   , wrongVideo: []
   , heldMusic: []
   , heldVideo: []
-  , rev: { nav: 0, cols: 0, rows: 0, pick: 0, panel: 0, batch: 0, detail: 0, found: 0, big: 0, sheet: 0, review: 0, console: 0 }
+  , rev: { nav: 0, genre: 0, artist: 0, album: 0, sel: 0, win: 0, rows: 0, pick: 0, panel: 0, batch: 0, detail: 0, found: 0, big: 0, sheet: 0, review: 0, console: 0 }
   }
 
 data Action
@@ -383,6 +426,8 @@ data Action
   | Enlarge (Maybe Int)
   | GotWaiting (Either String Rows)
   | ToggleConsole
+  | Scrolled Pane Number Number Number
+  | Paused Int
 
 -- | How many rows of a list are asked for at a time.
 pageSize :: Int
@@ -488,15 +533,25 @@ line = map Just
 nav :: State -> State
 nav s = s { rev { nav = s.rev.nav + 1 } }
 
-cols :: State -> State
-cols s = s { rev { cols = s.rev.cols + 1 } }
+-- One column, drawn again from its top: what it holds has changed.
+column :: Col -> Array Val -> State -> State
+column col held s = case col of
+  Genre -> s { genres = held, wins { genre = atStart }, rev { genre = s.rev.genre + 1 } }
+  Artist -> s { artists = held, wins { artist = atStart }, rev { artist = s.rev.artist + 1 } }
+  Album -> s { albums = held, wins { album = atStart }, rev { album = s.rev.album + 1 } }
+
+-- Which rows of a list are in the page has changed, and nothing else.
+windowed :: State -> State
+windowed s = s { rev { win = s.rev.win + 1 } }
 
 -- The rows, and with them each row's class and marks. Not the boxes
 -- beside the list: those are drawn again only when what is chosen
 -- changes (`choose`), so nothing that arrives takes the cursor out of
 -- a box that is being typed in.
 rows :: State -> State
-rows s = s { rev { rows = s.rev.rows + 1, pick = s.rev.pick + 1 } }
+-- A list of cards starts with eight groups of twelve, a list of rows
+-- with eighty rows.
+rows s = s { wins { rows = if s.tab == MusicTab then atStart else { first: 0, count: 8 } }, rev { rows = s.rev.rows + 1, pick = s.rev.pick + 1 } }
 
 remarked :: State -> State
 remarked s = s { rev { pick = s.rev.pick + 1 } }
@@ -550,7 +605,7 @@ again s0 = case s.tab of
   MusicTab | here s.music -> Tuple s ([ tracksFrom s 0 (max pageSize (min 2000 (length s.tracks))) ] <> values s)
   _ -> Tuple s []
   where
-  s = s0 { seq = s0.seq + 1, loading = true }
+  s = s0 { seq = s0.seq + 1, loading = true, quiet = true }
 
 load :: State -> Tuple State (Array Cmd)
 load s0 = case s.tab of
@@ -663,9 +718,15 @@ step action s = case action of
 
   Go tab -> load (nav s { tab = tab, only = Nothing, sounds = Nothing, sort = "", desc = false, open = Nothing, marksOn = [] })
 
-  TypeQ text -> Tuple s { q = text } []
+  -- The list is asked for again when the typing has stopped for a
+  -- moment (Paused), so that Find answers as it is typed in.
+  TypeQ text -> Tuple s { q = text, typing = s.typing + 1 } [ After 350 (Paused (s.typing + 1)) ]
 
-  Search -> load (nav s { sounds = if isJust s.only then Nothing else s.sounds })
+  Paused n
+    | n == s.typing && s.tab /= ReviewTab -> step Search s
+    | otherwise -> Tuple s []
+
+  Search -> load (nav s { typing = s.typing + 1, sounds = if isJust s.only then Nothing else s.sounds })
 
   Only kind -> load (nav s { only = kind, sounds = Nothing })
 
@@ -673,9 +734,9 @@ step action s = case action of
 
   Pick col choice ->
     load case col of
-      Genre -> s { genre = choice, artist = Any, album = Any }
-      Artist -> s { artist = choice, album = Any }
-      Album -> s { album = choice }
+      Genre -> s { genre = choice, artist = Any, album = Any, rev { sel = s.rev.sel + 1 } }
+      Artist -> s { artist = choice, album = Any, rev { sel = s.rev.sel + 1 } }
+      Album -> s { album = choice, rev { sel = s.rev.sel + 1 } }
 
   SortBy name -> load (if s.sort == name then s { desc = not s.desc } else s { sort = name, desc = false })
 
@@ -693,14 +754,14 @@ step action s = case action of
         Right lines ->
           let
             counted = lines <#> \r -> { value: join (index r 0), count: whole 1 r }
+            -- A column that holds what it held is left as it is, where
+            -- it was scrolled.
+            held = case col of
+              Genre -> s.genres
+              Artist -> s.artists
+              Album -> s.albums
           in
-            Tuple
-              ( cols case col of
-                  Genre -> s { genres = counted }
-                  Artist -> s { artists = counted }
-                  Album -> s { albums = counted }
-              )
-              []
+            Tuple (if counted == held then s else column col counted s) []
 
   GotSounds seq got
     | seq /= s.seq -> Tuple s []
@@ -718,9 +779,13 @@ step action s = case action of
           let
             new = map readTrack lines
             listed = if more then s.tracks <> new else new
+            -- More rows, or the same list asked for again, leave the
+            -- list where it was scrolled; a new list starts at its top.
+            drawn = if more || s.quiet then windowed <<< remarked else rows
             -- A chosen row the answer no longer has is let go.
-            s1 = choose (filter (_ `elem` map _.path listed) s.picked) $ rows s
+            s1 = choose (filter (_ `elem` map _.path listed) s.picked) $ drawn s
               { loading = false
+              , quiet = false
               , tracks = listed
               , trackTotal = fromMaybe (if more then s.trackTotal else 0) (map (whole 22) (first lines))
               , said = ""
@@ -737,7 +802,7 @@ step action s = case action of
         Right lines ->
           let
             new = map readMovie lines
-            s1 = rows s
+            s1 = (if more then windowed <<< remarked else rows) s
               { loading = false
               , movies = if more then s.movies <> new else new
               , movieTotal = fromMaybe (if more then s.movieTotal else 0) (map (whole 13) (first lines))
@@ -1098,6 +1163,42 @@ step action s = case action of
   Enlarge which -> case s.detail of
     Just d -> Tuple (enlarged s { detail = Just d { big = which } }) []
     Nothing -> Tuple s []
+
+  -- A list has been scrolled. Its window follows, and near the end of
+  -- what has come, more is asked for.
+  Scrolled pane at seen full ->
+    let
+      -- Cards are held twelve to a group, and the groups are the rows
+      -- of their list (Desk.View.cardsOf).
+      grouped n = (n + 11) / 12
+      total = case pane, s.tab of
+        GenrePane, _ -> length s.genres + 1
+        ArtistPane, _ -> length s.artists + 1
+        AlbumPane, _ -> length s.albums + 1
+        RowsPane, MusicTab -> length s.tracks
+        RowsPane, MoviesTab -> grouped (length s.movies)
+        RowsPane, TvTab -> grouped (length s.shows)
+        RowsPane, ReviewTab -> 0
+      was = case pane of
+        GenrePane -> s.wins.genre
+        ArtistPane -> s.wins.artist
+        AlbumPane -> s.wins.album
+        RowsPane -> s.wins.rows
+      now =
+        if pane == RowsPane && s.tab /= MusicTab then windowFor 3 2 total at seen full
+        else windowFor 30 20 total at seen full
+      s1 =
+        if now == was then s
+        else case pane of
+          GenrePane -> s { wins { genre = now } }
+          ArtistPane -> s { wins { artist = now } }
+          AlbumPane -> s { wins { album = now } }
+          RowsPane -> s { wins { rows = now } }
+      shown = if s.tab == MusicTab then length s.tracks else length s.movies
+      whole' = if s.tab == MusicTab then s.trackTotal else s.movieTotal
+    in
+      if pane == RowsPane && (s.tab == MusicTab || s.tab == MoviesTab) && shown < whole' && full - at - seen < 2.0 * seen then step More s1
+      else Tuple s1 []
 
   ToggleConsole -> Tuple s { console = not s.console, rev { console = s.rev.console + 1 } } []
 

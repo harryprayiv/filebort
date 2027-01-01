@@ -18,6 +18,7 @@
             "http-methods",
             "hyrule",
             "integers",
+            "js-timers",
             "maybe",
             "numbers",
             "prelude",

@@ -61,7 +61,7 @@ import Data.Text qualified as T
 import Data.Text.Encoding (encodeUtf8)
 import Data.Time.Clock.POSIX (utcTimeToPOSIXSeconds)
 import Filebort.Episode (ParsedEpisode (..), Ref (..), parseEpisodeName)
-import Filebort.LocalSubs (harvestLocal, normLang)
+import Filebort.LocalSubs (aliasesOf, harvestLocal, normLang)
 import Filebort.Naming
 import Filebort.Nfo
 import Filebort.Plan (baseOf, collectEpisodes, collectMovies, listed, movieHint, parentOf, probeFileSaying, showHint, tryIO)
@@ -356,6 +356,7 @@ assignShow cfg store raw ident files = do
           ShowDetailsFailed _ why -> pure (Left ("TMDB has no such show (" <> why <> ")"))
           SeasonFailed _ se why -> pure (Left ("TMDB has no season " <> show se <> " of it (" <> why <> ")"))
           EpisodeMissing _ se missing -> pure (Left ("season " <> show se <> " has no episode " <> u (T.intercalate "," (map (T.pack . show) missing))))
+          SeasonUnknown _ series eps seasons -> pure (Left ("the show is kept as its hint; its name gives episode " <> u (T.intercalate "," (map (T.pack . show) eps)) <> " and no season, and " <> u series <> " " <> seasonsSaid seasons <> ", so say which episode it is"))
     cSay cfg ("[tv-assign] file " <> show file <> " as tv:" <> show ident <> " -> " <> either ("REFUSED: " <>) id said)
     pure (file, said)
 
@@ -420,6 +421,7 @@ resolveEpisodes identify cfg store raw = do
       ShowDetailsFailed ident why -> cSay cfg (file <> "show " <> show ident <> " details failed: " <> why)
       SeasonFailed ident se why -> cSay cfg (file <> "tv:" <> show ident <> " S" <> show se <> " season fetch failed: " <> why)
       EpisodeMissing ident se eps -> cSay cfg (file <> "tv:" <> show ident <> " S" <> show se <> " has no episode " <> u (T.intercalate "," (map (T.pack . show) eps)))
+      SeasonUnknown ident series eps seasons -> cSay cfg (file <> "tv:" <> show ident <> " " <> u series <> ": the name gives episode " <> u (T.intercalate "," (map (T.pack . show) eps)) <> " and no season, and the show " <> seasonsSaid seasons <> ". Say it: filebort tv-assign " <> show (erId row) <> " " <> show ident <> " SEASON " <> u (T.intercalate "," (map (T.pack . show) eps)))
   cSay cfg ("[tv-resolve] done (" <> show total <> " file(s))")
 
 -- ---------------------------------------------------------------------
@@ -511,7 +513,7 @@ renameOne dry cfg store intake source folder base p before after = do
 -- | `fetch` is given the languages a movie brought no subtitle of,
 -- its IMDB id, its TMDB id, its new folder and its new name without
 -- the extension (uniDork: Rename.maybeFetchSubsM).
-renameMovies :: Bool -> Config -> Store -> ([Text] -> Maybe Text -> Int -> FilePath -> Text -> IO ()) -> IO ()
+renameMovies :: Bool -> Config -> Store -> ([Text] -> Maybe Text -> Int -> Double -> FilePath -> Text -> IO ()) -> IO ()
 renameMovies dry cfg store fetch = case splitMovieFormat (cMovieFormat cfg) of
   Left why -> cSay cfg ("[rename] " <> why)
   Right fmt -> do
@@ -535,7 +537,7 @@ renameMovies dry cfg store fetch = case splitMovieFormat (cMovieFormat cfg) of
               folder = cBuffer cfg <> "/" <> u folderName
               base = T.dropEnd (T.length (fileExt (T.pack source))) fileName
               nfo = either (const (minimalMovieNfo (rnTmdb row) (rnTitle row) (rnYear row) (rnCrc row))) (`movieNfo` p) (detailsFrom (rnDetails row))
-          outcome <- renameOne dry cfg store (cIntake cfg) source folder base p (write (folder <> "/movie.nfo") nfo) (\local -> fetch (filter ((`notElem` local) . normLang) (cSubLangs cfg)) (rnImdb row) (rnTmdb row) folder base)
+          outcome <- renameOne dry cfg store (cIntake cfg) source folder base p (write (folder <> "/movie.nfo") nfo) (\local -> fetch (filter (\l -> normLang l `notElem` local && not (any (`elem` aliasesOf l) (map (normLang . snd) (pSubtitles p)))) (cSubLangs cfg)) (rnImdb row) (rnTmdb row) (pDuration p) folder base)
           sayRenamed cfg source outcome
     cSay cfg ("[rename] done (" <> show total <> " file(s))")
 

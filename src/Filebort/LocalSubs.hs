@@ -12,6 +12,7 @@ module Filebort.LocalSubs
   ( subtitleExtensions
   , isSubtitleFile
   , detectLang
+  , aliasesOf
   , normLang
   , harvestLocal
   ) where
@@ -70,8 +71,14 @@ detectLang :: [Text] -> Text -> Maybe Text
 detectLang langs name = find hit langs
   where
     tokens = filter (not . T.null) (T.split (`elem` (" -_.,()[]/" :: String)) (T.toLower (basenameNoExt name)))
-    hit l = any (`elem` aliases (normLang l)) tokens
-    aliases low = maybe [ low ] (\iso -> nub (low : iso : titleAliases iso)) (toIso6392 low)
+    hit l = any (`elem` aliasesOf l) tokens
+
+-- | Every way a language is written in a file's name or a stream's
+-- tag: "en", "eng", "english".
+aliasesOf :: Text -> [Text]
+aliasesOf l = maybe [ low ] (\iso -> nub (low : iso : titleAliases iso)) (toIso6392 low)
+  where
+    low = normLang l
 
 tryIO :: IO a -> IO (Either String a)
 tryIO act = either (\(e :: IOException) -> Left (show e)) Right <$> try act

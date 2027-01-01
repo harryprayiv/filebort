@@ -36,6 +36,8 @@ library
     Filebort.Index
     Filebort.Keys
     Filebort.Library
+    Filebort.SubAudit
+    Filebort.SubCheck
     Filebort.Subdl
     Filebort.Upkeep
     Filebort.VideoDesk
@@ -81,6 +83,7 @@ library
     Filebort.Recheck
     Filebort.Release
     Filebort.Resolve
+    Filebort.Runtimes
     Filebort.Sort
     Filebort.Tables
     Filebort.Stages
@@ -126,6 +129,7 @@ test-suite filebort-tests
     AnalyseSpec
     ApiSpec
     AskSpec
+    AuditSpec
     DeskSpec
     EpisodeSpec
     FlacSpec

@@ -44,11 +44,13 @@ module Filebort.Sort
 import Control.Exception (IOException, try)
 import Control.Monad (forM, forM_, unless, when)
 import Data.ByteString.Char8 qualified as B
-import Data.List (isInfixOf, isPrefixOf, sort)
+import Data.List (isInfixOf, isPrefixOf, nub, sort)
+import Data.Maybe (mapMaybe)
 import Data.Text qualified as T
 import Data.Time.Clock.POSIX (getPOSIXTime, utcTimeToPOSIXSeconds)
-import Filebort.Episode (parseEpisodeName, seasonOfFolder)
-import Filebort.Naming (isVideo)
+import Filebort.Episode (Loose (..), LooseForm (..), looseEpisode, parseEpisodeName, seasonOfFolder)
+import Filebort.Naming (basenameNoExt, isVideo)
+import Filebort.Release (tokenAsYear, tokenize)
 import Nixtune.Catalog.Child (capture)
 import Nixtune.Catalog.Walk (isAudio)
 import System.Directory
@@ -80,10 +82,24 @@ classify least files
   | audio == 0 && video == 0 = IsNeither
   | audio > video = IsMusic
   | video < least = IsNeither
-  | any episodic videos = IsTv
+  | any episodic videos || aRun = IsTv
   | otherwise = IsMovie
   where
     videos = [ f | f@(path, _) <- files, isVideo (T.pack path) ]
+    -- Three or more videos numbered one after another under one title
+    -- and with no season said, "[Group] Show - 03 [1080p]"
+    -- (.inference/filebort.allium, SortSeesARun). "Part 3" is left
+    -- out: it is how a movie in parts and a sequel are named too.
+    aRun =
+      let names = [ basenameNoExt (last (T.splitOn "/" (T.pack path))) | (path, _) <- videos ]
+          loose = mapMaybe looseEpisode names
+          years = nub (concatMap (mapMaybe tokenAsYear . map (T.dropAround (`elem` ("[](){}" :: String))) . tokenize) names)
+       in length names >= 3
+            && length loose == length names
+            && all ((/= ByPart) . lForm) loose
+            && length (nub (map (fmap T.toLower . lTitle) loose)) == 1
+            && length (nub (map lEpisodes loose)) == length loose
+            && length years <= 1
     audio = audioBytes files
     video = videoBytes files
     episodic (path, _) =

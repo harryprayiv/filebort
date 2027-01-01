@@ -47,6 +47,62 @@ spec = describe "reading a season and episode" $ do
     fmap ref (parseEpisodeName "Doraemon - 1x087 - 1x088 - Le bacche - I regali") `shouldBe` Just (Ref 1 [ 87, 88 ])
     fmap ref (parseEpisodeName "Doraemon - 1x004 - La macchina eco") `shouldBe` Just (Ref 1 [ 4 ])
     fmap ref (parseEpisodeName "Sherlock.S04E00.The.Abominable.Bride") `shouldBe` Just (Ref 0 [ 0 ])
+  -- Not uniDork's: .inference/filebort.allium, EpisodeForms. Each of
+  -- these was tried on the parser as ported, on 2027-01-01, and was
+  -- not read.
+  it "from one token in the forms uniDork did not read" $ do
+    let yes t s es = refOf t `shouldBe` Just (Ref s es)
+    yes "[1x03]" 1 [ 3 ]
+    yes "(1x03)" 1 [ 3 ]
+    yes "[S01E03]" 1 [ 3 ]
+    yes "S01-E03" 1 [ 3 ]
+    yes "S01EP03" 1 [ 3 ]
+    yes "S01E03+E04" 1 [ 3, 4 ]
+    yes "S01E03&E04" 1 [ 3, 4 ]
+    yes "1x03x04" 1 [ 3, 4 ]
+    yes "1x03-1x04" 1 [ 3, 4 ]
+    yes "S01E03a" 1 [ 3 ]
+    yes "S01E02" 1 [ 2 ]
+    mapM_ (\t -> refOf t `shouldBe` Nothing) [ "se7en", "sample", "soundtrack", "S01", "S01E", "x265", "1920x1080", "1280x720", "1920x1080x24", "step2", "[1080p]", "(2019)", "S.W.A.T", "3D", "1x03-2x04" ]
+  it "from a whole name in those forms, the title without a group's tag or a dash" $ do
+    let is name s es title = parseEpisodeName name `shouldBe` Just (ParsedEpisode title (Ref s es))
+    is "Show [1x03] Title" 1 [ 3 ] (Just "Show")
+    is "Show (1x03) Title" 1 [ 3 ] (Just "Show")
+    is "Show - 1x03 - Title" 1 [ 3 ] (Just "Show")
+    is "Show.S01-E03.Title" 1 [ 3 ] (Just "Show")
+    is "Show.S01.EP03" 1 [ 3 ] (Just "Show")
+    is "Show S01 Ep03" 1 [ 3 ] (Just "Show")
+    is "Show.Se01.Ep03" 1 [ 3 ] (Just "Show")
+    is "Show.Season1.Episode3" 1 [ 3 ] (Just "Show")
+    is "Show S01 - 03" 1 [ 3 ] (Just "Show")
+    is "[Group] Show S2 - 03 [1080p]" 2 [ 3 ] (Just "Show")
+    is "Show.Stagione.1.Episodio.3" 1 [ 3 ] (Just "Show")
+    is "Show.Temporada.1.Capitulo.3" 1 [ 3 ] (Just "Show")
+    is "Show.Staffel.1.Folge.3" 1 [ 3 ] (Just "Show")
+    is "Show.Saison.1.Episode.3" 1 [ 3 ] (Just "Show")
+    is "Show (2019) S01E03" 1 [ 3 ] (Just "Show (2019)")
+  it "reads no season and episode out of a movie's name" $
+    mapM_
+      (\n -> parseEpisodeName n `shouldBe` Nothing)
+      [ "Inception.2010.1080p.BluRay", "Se7en.1995.1080p", "Blade.Runner.2049.2017.2160p", "The.Godfather.Part.2.1974.1080p", "2001.A.Space.Odyssey.1968", "Apollo.13.1995.720p"
+      , "Ocean's 11 - 2001 - 1080p", "District.9.2009", "Step.Up.2.2008", "Series 7 The Contenders 2001", "Season of the Witch 2011", "S.W.A.T. 2003", "12 Angry Men (1957)"
+      , "Saw 3D 2010", "Cars 3 - 2017", "Rocky - 4 - 1985", "Show.103.Title", "Show.1.03.Title", "Show.2024.03.15.Guest", "Show.E103"
+      ]
+  it "from a name with an episode and no season, and says how it read it" $ do
+    let is name eps form title = looseEpisode name `shouldBe` Just (Loose title eps form)
+    is "Show - 03" [ 3 ] ByDash (Just "Show")
+    is "Show - 03 - Title" [ 3 ] ByDash (Just "Show")
+    is "[Group] Show - 03 [1080p][ABCD1234]" [ 3 ] ByDash (Just "Show")
+    is "[Group] Show - 03v2 [1080p]" [ 3 ] ByDash (Just "Show")
+    is "Show.E03.Title" [ 3 ] ByWord (Just "Show")
+    is "Show.Ep03.Title" [ 3 ] ByWord (Just "Show")
+    is "Show.Episode.3" [ 3 ] ByWord (Just "Show")
+    is "Show.E103" [ 103 ] ByWord (Just "Show")
+    is "Show.3of6" [ 3 ] ByCount (Just "Show")
+    is "Show (3 of 6)" [ 3 ] ByCount (Just "Show")
+    is "Show.Part.3" [ 3 ] ByPart (Just "Show")
+    is "Show.Pt3" [ 3 ] ByPart (Just "Show")
+    mapM_ (\n -> looseEpisode n `shouldBe` Nothing) [ "Inception.2010.1080p.BluRay", "Ocean's 11 - 2001 - 1080p", "Cars 3 - 2017", "Movie - 1080p - x265", "Toy Story 3 - [1080p]", "Show.103.Title", "Episode.1999", "Up.2009.1080p" ]
   it "from a name with no season in it (uniDork: Tv.Parse.bareEpisode.test, .nOfMEpisode.test)" $ do
     bareEpisode (Just 4) "Rick and Morty - 401 - Edge" `shouldBe` Just 1
     bareEpisode (Just 1) "Show - Part 2" `shouldBe` Just 2

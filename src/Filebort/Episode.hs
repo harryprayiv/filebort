@@ -7,10 +7,19 @@
 -- suffix ("E02v2"), a year as the season ("S2024E01"), and, when the
 -- name has none of those, a season folder with "401", "Ep 5", "1of6"
 -- or a bare leading number in the file name.
+--
+-- Added to the port (.inference/filebort.allium, EpisodeForms and
+-- EpisodeWithoutSeason): a marker inside brackets, "[1x03]"; the forms
+-- of `refOf`; the season and episode words of four more languages; and
+-- `looseEpisode`, for a name with an episode and no season, "Show - 03".
 module Filebort.Episode
   ( Ref (..)
   , ParsedEpisode (..)
   , refFromToken
+  , refOf
+  , Loose (..)
+  , LooseForm (..)
+  , looseEpisode
   , eTokenEpisodes
   , parseEpisodeName
   , bareEpisode
@@ -95,6 +104,65 @@ refFromToken tok
       | any (/= 0) eps = Just (Ref s eps)
       | otherwise = Just (Ref 0 eps)
 
+firstJust :: [Maybe a] -> Maybe a
+firstJust = listToMaybe . mapMaybe id
+
+-- | A token without the brackets around it: "[1x03]" is "1x03".
+peel :: Text -> Text
+peel = T.dropAround (`elem` ("[](){}" :: String))
+
+-- | One token that is a whole reference, in every form met: what
+-- `refFromToken` reads, and
+--
+--   [1x03] (S01E03)      in brackets
+--   S01E03+E04 S01E03&E04  two episodes joined by a plus or an and
+--   S01-E03              a dash between season and episode
+--   S01EP03 S01EP03-04   "EP" for "E"
+--   1x03x04              two episodes, each after an x
+--   1x03-1x04            two whole references joined by a dash
+--   S01E03a              the first half of an episode cut in two
+refOf :: Text -> Maybe Ref
+refOf tok = firstJust [ refFromToken t, epForE, dashed, manyX, halved ]
+  where
+    t = T.map (\c -> if c == '+' || c == '&' then '-' else c) (T.toLower (peel tok))
+    seasonLed = case T.unpack (T.take 2 t) of
+      [ 's', d ] -> isDigit d
+      _ -> False
+    epForE = if seasonLed && "ep" `T.isInfixOf` t then refFromToken (T.replace "ep" "e" t) else Nothing
+    dashed = case filter (not . T.null) (T.splitOn "-" t) of
+      a : rest@(_ : _)
+        | Just s <- sTokenSeason a, Just eps <- mapM episodesOf rest -> bounded s (concat eps)
+        | Just (r : more) <- mapM refFromToken (a : rest), all ((== season r) . season) more -> bounded (season r) (concatMap episodes (r : more))
+      _ -> Nothing
+    manyX = case T.splitOn "x" t of
+      a : rest@(_ : _ : _) | Just s <- natOf a, s <= 99, Just eps <- mapM natOf rest -> bounded s eps
+      _ -> Nothing
+    halved = case T.unsnoc t of
+      Just (body, c) | c `elem` ("abcd" :: String), seasonLed, Just (_, d) <- T.unsnoc body, isDigit d -> refFromToken body
+      _ -> Nothing
+    bounded s eps = if seasonValid s && not (null eps) && length eps <= 3 && all (\e -> e >= 1 && e <= 999) eps then Just (Ref s eps) else Nothing
+
+-- | The words for an episode before its number, and for a season.
+episodeWords, seasonWords :: [Text]
+episodeWords = [ "ep", "episode", "episodio", "\233pisode", "capitulo", "cap\237tulo", "folge", "aflevering" ]
+seasonWords = [ "season", "series", "saison", "staffel", "stagione", "temporada", "seizoen" ]
+
+-- | A word with its number stuck to it: "ep03" after "ep" is "03".
+gluedTo :: [Text] -> Text -> Maybe Text
+gluedTo ws t = listToMaybe [ rest | w <- ws, Just rest <- [ T.stripPrefix w (T.toLower t) ], T.any isDigit (T.take 1 rest) ]
+
+-- | "E02", "E02-03", "Ep03", "Episode3": the episodes of one token.
+episodesOf :: Text -> Maybe [Int]
+episodesOf t = case eTokenEpisodes t of
+  Just eps -> Just eps
+  Nothing -> gluedTo episodeWords (stripVersion (T.toLower t)) >>= epSegment
+
+-- | "S01", "Se01", "Season1": the season of one token.
+seasonOfToken :: Text -> Maybe Int
+seasonOfToken t = case sTokenSeason t of
+  Just s -> Just s
+  Nothing -> gluedTo ("se" : seasonWords) t >>= seasonNat
+
 -- | "E02", "E02E03", "E02-03" on their own, after a season token.
 eTokenEpisodes :: Text -> Maybe [Int]
 eTokenEpisodes tok
@@ -129,7 +197,7 @@ indexed = zip [ 0 .. ]
 episodeAfterMarker :: [Text] -> Maybe Int
 episodeAfterMarker tokens =
   listToMaybe
-    [ e | (i, t) <- indexed tokens, T.toLower t `elem` [ "ep", "episode", "part", "pt" ], Just e <- [ nth (i + 1) tokens >>= plainEpisode ] ]
+    [ e | (i, t) <- indexed tokens, T.toLower t `elem` ("part" : "pt" : episodeWords), Just e <- [ nth (i + 1) tokens >>= plainEpisode ] ]
 
 -- | Several references in one name, "1x087 - 1x088": the first, with
 -- the episodes of the later ones of the same season added, three at
@@ -142,9 +210,16 @@ mergeAdjacentRefs ((i, r0) : rest) = Just (i, foldl step r0 (map snd rest))
       let merged = episodes acc <> episodes r
        in if season r == season r0 && length merged <= 3 then Ref (season r0) merged else acc
 
+-- | A season token and the episode after it: "S01 E02", "Se01 Ep03",
+-- "Season1 Episode3", and with a dash between, "S2 - 03".
 scanAdjacentSE :: [Text] -> Maybe (Int, Ref)
 scanAdjacentSE tokens =
-  listToMaybe [ (i, Ref s eps) | (i, t) <- indexed tokens, Just s <- [ sTokenSeason t ], Just eps <- [ nth (i + 1) tokens >>= eTokenEpisodes ] ]
+  listToMaybe [ (i, Ref s eps) | (i, t) <- indexed tokens, Just s <- [ seasonOfToken t ], Just eps <- [ next i ], all (<= 999) eps, length eps <= 3 ]
+  where
+    next i = case nth (i + 1) tokens of
+      Just "-" -> nth (i + 2) tokens >>= \e -> maybe (pure <$> plainEpisode (stripVersion e)) Just (episodesOf e)
+      Just e -> episodesOf e
+      Nothing -> Nothing
 
 scanSeasonWordEpisode :: [Text] -> Maybe (Int, Ref)
 scanSeasonWordEpisode tokens =
@@ -156,8 +231,8 @@ scanSeasonWordEpisode tokens =
     ]
   where
     seasonAndRest i t
-      | T.toLower t `elem` [ "season", "series" ] = (\s -> (s, i + 2)) <$> (nth (i + 1) tokens >>= seasonNat)
-      | otherwise = (\s -> (s, i + 1)) <$> sTokenSeason t
+      | T.toLower t `elem` seasonWords = (\s -> (s, i + 2)) <$> (nth (i + 1) tokens >>= seasonNat)
+      | otherwise = (\s -> (s, i + 1)) <$> seasonOfToken t
 
 -- | A file's name, without its extension, read as an episode.
 parseEpisodeName :: Text -> Maybe ParsedEpisode
@@ -167,11 +242,89 @@ parseEpisodeName name = case mergeAdjacentRefs single of
     Just hit -> Just (build hit)
     Nothing -> build <$> scanSeasonWordEpisode tokens
   where
-    tokens = tokenize name
-    single = [ (i, r) | (i, t) <- indexed tokens, Just r <- [ refFromToken t ] ]
-    build (i, r) =
-      let title = cleanTitle (T.intercalate " " (take i tokens))
-       in ParsedEpisode (if T.null title then Nothing else Just title) r
+    raw = tokenize name
+    tokens = map peel raw
+    single = [ (i, r) | (i, t) <- indexed raw, Just r <- [ refOf t ] ]
+    build (i, r) = ParsedEpisode (titleBefore i raw) r
+
+-- | What a name says before its marker: the tokens before it, without
+-- a release group's "[Group]" at the front and a dash at the end.
+titleBefore :: Int -> [Text] -> Maybe Text
+titleBefore i raw = if T.null title then Nothing else Just title
+  where
+    title = cleanTitle (T.intercalate " " (reverse (dropWhile (== "-") (reverse (ungrouped (take i raw))))))
+    ungrouped ts = case ts of
+      t : _ | "[" `T.isPrefixOf` t -> case dropWhile (not . T.isSuffixOf "]") ts of
+        _ : rest -> ungrouped rest
+        [] -> ts
+      _ -> ts
+
+-- | How a name with no season in it gives its episode.
+data LooseForm
+  = ByWord
+  -- ^ "Ep 3", "E03", "Episode3"
+  | ByCount
+  -- ^ "3of6", "3 of 6"
+  | ByDash
+  -- ^ "Show - 03"
+  | ByPart
+  -- ^ "Part 3", "Pt3": an episode of a series in parts, and also how
+  -- a movie in parts or a sequel is named
+  deriving stock (Eq, Show)
+
+data Loose = Loose
+  { lTitle :: !(Maybe Text)
+  , lEpisodes :: ![Int]
+  , lForm :: !LooseForm
+  }
+  deriving stock (Eq, Show)
+
+-- | A name with an episode in it and no season: "Show - 03",
+-- "[Group] Show - 03v2 [1080p]", "Show E03", "Show Ep 3",
+-- "Show Episode 3", "Show 3of6", "Show (3 of 6)", "Show Part 3".
+-- Which season it is has to come from somewhere else
+-- (Resolve.resolveEpisode). A bare number with no dash before it,
+-- "Show.103.Title", is not read: it is as often part of the title.
+looseEpisode :: Text -> Maybe Loose
+looseEpisode name = firstJust [ byWord, byCount, byDash, byPart ]
+  where
+    raw = tokenize name
+    tokens = map (T.toLower . peel) raw
+    at i = nth i tokens
+    found form (i, eps) = Loose (titleBefore i raw) eps form
+    few eps = not (null eps) && length eps <= 3 && all (\e -> e >= 1 && e <= 999) eps
+    byWord =
+      found ByWord
+        <$> listToMaybe
+          ( [ (i, [ e ]) | (i, t) <- indexed tokens, t `elem` ("e" : episodeWords), Just e <- [ at (i + 1) >>= plainEpisode . stripVersion ] ]
+              <> [ (i, eps) | (i, t) <- indexed tokens, i > 0 || length tokens == 1, Just eps <- [ episodesOf t ], few eps ]
+          )
+    byCount =
+      found ByCount
+        <$> listToMaybe
+          ( [ (i, [ e ]) | (i, t) <- indexed tokens, Just e <- [ nOfMEpisode t ] ]
+              <> [ (i, [ e ]) | (i, t) <- indexed tokens, at (i + 1) == Just "of", Just e <- [ plainEpisode t ], isJust (at (i + 2) >>= plainEpisode) ]
+          )
+    -- the number after a dash, with nothing after it but another
+    -- dash, a bracket, or what a release says of its quality
+    byDash =
+      found ByDash
+        <$> listToMaybe
+          [ (i, [ e ])
+          | (i, t) <- indexed tokens
+          , t == "-"
+          , Just n <- [ nth (i + 1) raw ]
+          , Just e <- [ plainEpisode (stripVersion (T.toLower n)) ]
+          , isNothing' (tokenAsYear n)
+          , maybe True (\after -> after == "-" || T.any (`elem` ("[(" :: String)) (T.take 1 after) || isQualityToken after || T.toLower after `elem` [ "end", "final" ]) (nth (i + 2) raw)
+          ]
+    byPart =
+      found ByPart
+        <$> listToMaybe
+          ( [ (i, [ e ]) | (i, t) <- indexed tokens, t `elem` [ "part", "pt" ], Just e <- [ at (i + 1) >>= plainEpisode ] ]
+              <> [ (i, eps) | (i, t) <- indexed tokens, i > 0, Just eps <- [ gluedTo [ "part", "pt" ] t >>= epSegment ], few eps ]
+          )
+    isNothing' = maybe True (const False)
 
 -- | "401" in season 4 is episode 1.
 concatEpisode :: Int -> Text -> Maybe Int
@@ -194,11 +347,10 @@ nOfMEpisode tok = case T.breakOn "of" (T.toLower tok) of
 -- | The episode in a name that has no season in it, given the season
 -- its folder says.
 bareEpisode :: Maybe Int -> Text -> Maybe Int
-bareEpisode seasonOpt fileName = firstJust [ fromConcat, episodeAfterMarker tokens, listToMaybe (mapMaybe nOfMEpisode tokens), listToMaybe tokens >>= plainEpisode ]
+bareEpisode seasonOpt fileName = firstJust [ fromConcat, episodeAfterMarker tokens, listToMaybe (mapMaybe nOfMEpisode tokens), listToMaybe tokens >>= plainEpisode, listToMaybe . lEpisodes =<< looseEpisode fileName ]
   where
     tokens = tokenize fileName
     fromConcat = seasonOpt >>= \s -> listToMaybe (mapMaybe (concatEpisode s) tokens)
-    firstJust = listToMaybe . mapMaybe id
 
 -- | The season a folder's name gives: "Season 4", "S6 Death Comes to
 -- Town".
@@ -224,7 +376,7 @@ isSeasonOnly t = case T.stripPrefix "s" (T.toLower t) >>= natOf of
 
 -- | Where a show's title stops in a folder name.
 isCutToken :: Text -> Bool
-isCutToken t = isJust (refFromToken t) || isSeasonOnly t || isJust (tokenAsYear t) || isQualityToken t || T.toLower t `elem` [ "season", "complete" ]
+isCutToken t = isJust (refOf t) || isSeasonOnly t || isJust (tokenAsYear t) || isQualityToken t || T.toLower t `elem` [ "season", "complete" ]
 
 -- | A show folder's name as a title and perhaps a year.
 parseShowFolder :: Text -> Maybe (Text, Maybe Int)
@@ -240,7 +392,7 @@ titleCutToken :: Text -> Bool
 titleCutToken t =
   T.toLower t `elem` [ "season", "seasons", "stagione", "stagioni", "saison", "saisons", "temporada", "staffel", "collection", "complete", "tvrip" ]
     || isSeasonOnly t
-    || isJust (refFromToken t)
+    || isJust (refOf t)
     || isQualityToken t
 
 -- | A title as it is searched for: cut at the first word that is not

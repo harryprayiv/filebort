@@ -14,7 +14,7 @@ module Desk.View
 import Prelude
 
 import Control.Alt ((<|>))
-import Data.Array (elem, filter, find, length, null)
+import Data.Array (elem, filter, find, index, length, null, range, slice)
 import Data.Int (floor)
 import Data.Maybe (Maybe(..), fromMaybe, isJust, maybe)
 import Data.Number as Number
@@ -23,16 +23,20 @@ import Data.String (Pattern(..), lastIndexOf)
 import Data.String as String
 import Data.Foldable (for_, lookup)
 import Data.Tuple (Tuple(..))
-import Deku.Attribute (Attribute, cb, cb', prop', unsafeAttribute)
+import Deku.Attribute (Attribute, attr, cb, cb', prop', unsafeAttribute)
 import Deku.Control (blank, elementify2, text, text_, (<#~>))
 import Deku.Core (Nut)
+import Deku.DOM as D
 import Deku.Do as Deku
 import Deku.Hooks (useMemoized)
-import Desk.Model (Action(..), Caps, Choice(..), Col(..), Detail, FileInfo, Host(..), Known(..), MarkOn, MarkRow, Sheet(..), State, Tab(..), Val, caps, initial, listKeys, marksOf, shared, stillsAt)
+import Desk.Model (Action(..), Caps, Choice(..), Col(..), Detail, FileInfo, Host(..), Known(..), MarkOn, MarkRow, Movie, Pane(..), Series, Sheet(..), State, Tab(..), Track, Val, Win, caps, initial, listKeys, marksOf, shared, stillsAt)
 import Effect (Effect)
+import Effect.Ref as Ref
+import Effect.Timer (setTimeout)
 import FRP.Event (Event, filterMap, mapAccum)
 import Web.DOM.Element as Element
 import Web.Event.Event as WE
+import Web.HTML.HTMLElement as HTMLElement
 import Web.HTML.HTMLInputElement as Input
 import Web.UIEvent.KeyboardEvent as KE
 import Web.UIEvent.MouseEvent as ME
@@ -94,11 +98,28 @@ sizeSaid bytes = case Number.fromString bytes of
 nameOf :: String -> String
 nameOf path = maybe path (\i -> String.drop (i + 1) path) (lastIndexOf (Pattern "/") path)
 
-app :: (Action -> Effect Unit) -> Event State -> Nut
-app push states = Deku.do
+-- | Pass a state through only when what is read from it has changed.
+distinctBy :: forall k. Eq k => (State -> k) -> Event State -> Event State
+distinctBy key = filterMap identity <<< mapAccum go Nothing
+  where
+  go prev s = Tuple (Just (key s)) (if prev == Just (key s) then Nothing else Just s)
+
+-- | `focused` is the key of the row that last had the focus, kept
+-- | outside the state because only drawing reads it (keepFocus).
+app :: (Action -> Effect Unit) -> Ref.Ref String -> Event State -> Nut
+app push focused states = Deku.do
   state <- useMemoized (states <|> pure initial)
   navEv <- useMemoized (distinctOn _.rev.nav state)
-  colsEv <- useMemoized (distinctOn _.rev.cols state)
+  -- Each column from its top, when what it holds has changed.
+  genreEv <- useMemoized (distinctOn _.rev.genre state)
+  artistEv <- useMemoized (distinctOn _.rev.artist state)
+  albumEv <- useMemoized (distinctOn _.rev.album state)
+  -- The rows of each list that are in the page, when its window moves.
+  genreWinEv <- useMemoized (distinctBy _.wins.genre state)
+  artistWinEv <- useMemoized (distinctBy _.wins.artist state)
+  albumWinEv <- useMemoized (distinctBy _.wins.album state)
+  rowsWinEv <- useMemoized (distinctBy (\s -> Tuple s.wins.rows s.rev.win) state)
+  selEv <- useMemoized (distinctOn _.rev.sel state)
   rowsEv <- useMemoized (distinctOn _.rev.rows state)
   pickEv <- useMemoized (distinctOn _.rev.pick state)
   panelEv <- useMemoized (distinctOn _.rev.panel state)
@@ -214,63 +235,144 @@ app push states = Deku.do
       where
       chip kind label = button (if s.only == kind && not (isJust s.sounds && kind == Nothing) then "chip on" else "chip") (Only kind) label
 
-    column :: Col -> String -> Choice -> Array Val -> Nut
-    column col title choice values =
+    -- A list that has been scrolled says where to.
+    scrolled :: Pane -> WE.Event -> Effect Unit
+    scrolled pane e = for_ (WE.currentTarget e >>= Element.fromEventTarget) \el -> do
+      to <- Element.scrollTop el
+      seen <- Element.clientHeight el
+      full <- Element.scrollHeight el
+      push (Scrolled pane to seen full)
+
+    -- The rows of a list that are in the page, between two spacers as
+    -- tall as the rows that are not. The stylesheet says how tall a row
+    -- of each list is (--pitch), so it can differ on a phone.
+    windowOf :: Int -> Win -> (Int -> Nut) -> Nut
+    windowOf total win row =
+      h "div" [ at "class" "vinner" ]
+        ([ spacer first ] <> (if count > 0 then map row (range first (first + count - 1)) else []) <> [ spacer (total - first - count) ])
+      where
+      first = max 0 (min win.first (total - 1))
+      count = max 0 (min win.count (total - first))
+
+    spacer :: Int -> Nut
+    spacer rows = h "div" [ at "class" "vspace", at "style" ("height: calc(var(--pitch) * " <> show (max 0 rows) <> ")") ] []
+
+    -- A row that had the focus when its list's window moved has it
+    -- again when it is drawn again. The row is handed over when it is
+    -- made, which is before it is in the page, and an element that is
+    -- not in the page cannot take the focus: so it is given the focus
+    -- a moment later. Tried without the wait: the focus fell to the
+    -- page, and the next key went to the top of it.
+    keepFocus :: String -> Array Att
+    keepFocus key =
+      [ on "focus" \_ -> Ref.write key focused
+      , pure
+          ( attr D.Self \(el :: Element.Element) -> do
+              had <- Ref.read focused
+              when (had == key) (void (setTimeout 0 (for_ (HTMLElement.fromElement el) HTMLElement.focus)))
+          )
+      ]
+
+    column :: Col -> Pane -> String -> Event State -> Event State -> (State -> Choice) -> (State -> Array Val) -> (State -> Win) -> Nut
+    column col pane title resetEv movedEv choice values win =
       h "div" [ at "class" "col" ]
         [ h "h2" [] [ text_ title ]
-        , h "div" [ at "class" "vals" ]
-            ( [ value Any ("All (" <> show (length values) <> ")") "" ]
-                <> (values <#> \v -> case v.value of
-                      Nothing -> value Without "(says nothing)" (show v.count)
-                      Just "" -> value Without "(says nothing)" (show v.count)
-                      Just word -> value (Is word) word (show v.count))
-            )
+        , resetEv <#~> \s0 ->
+            h "div" [ at "class" "vlist vcol", on "scroll" (scrolled pane) ]
+              [ (pure s0 <|> movedEv) <#~> \s ->
+                  let
+                    held = values s
+                  in
+                    windowOf (length held + 1) (win s) \i ->
+                      if i == 0 then value s Any ("All (" <> show (length held) <> ")") ""
+                      else case index held (i - 1) of
+                        Nothing -> blank
+                        Just v -> case v.value of
+                          Just word | word /= "" -> value s (Is word) word (show v.count)
+                          _ -> value s Without "(says nothing)" (show v.count)
+              ]
         ]
       where
-      value to label count =
+      value s to label count =
         h "button"
-          [ at "class" (if choice == to then "val on" else "val"), at "type" "button", on "click" \_ -> push (Pick col to) ]
+          [ atE "class" ((pure s <|> selEv) <#> \x -> if choice x == to then "val on" else "val"), at "type" "button", on "click" \_ -> push (Pick col to) ]
           [ h "span" [] [ text_ label ], h "small" [] [ text_ count ] ]
 
     sortHead :: State -> String -> String -> Nut
     sortHead s name label =
-      h "th" []
-        [ h "button" [ at "class" "sort", at "type" "button", on "click" \_ -> push (SortBy name) ]
-            [ text_ (label <> (if s.sort == name then (if s.desc then " \x25bc" else " \x25b2") else "")) ]
+      h "button" [ at "class" "sort", at "type" "button", on "click" \_ -> push (SortBy name) ]
+        [ text_ (label <> (if s.sort == name then (if s.desc then " \x25bc" else " \x25b2") else "")) ]
+
+    tally :: Int -> Int -> Nut
+    tally shown total =
+      h "p" [ at "class" "more" ] [ text_ (if shown < total then show shown <> " of " <> show total <> " here, more as you scroll" else show total <> (if total == 1 then " row" else " rows")) ]
+
+    trackRow :: State -> Track -> Nut
+    trackRow s t =
+      h "div" ([ chosenClass s "trow" t.path, at "title" t.path ] <> keepFocus t.path <> choosing t.path)
+        [ h "span" [ at "class" "m" ] [ badges s t.path ]
+        , h "span" [ at "class" "t" ] [ text_ (if t.title == "" then nameOf t.path else t.title) ]
+        , h "span" [ at "class" "ar" ] [ text_ t.artist ]
+        , h "span" [ at "class" "al" ] [ text_ t.album ]
+        , h "span" [ at "class" "yr" ] [ text_ (String.take 4 (if t.originalDate == "" then t.date else t.originalDate)) ]
+        , h "span" [ at "class" (if t.genre == "" then "ge none" else "ge") ] [ text_ (if t.genre == "" then "no genre" else t.genre) ]
+        , h "span" [ at "class" "no" ] [ text_ t.track ]
+        , h "span" [ at "class" "kd" ] [ text_ t.codec ]
+        , h "span" [ at "class" "ln" ] [ text_ (lengthSaid t.ms) ]
         ]
 
-    more :: Int -> Int -> Nut
-    more shown total =
-      if shown < total then h "p" [ at "class" "more" ] [ text_ (show shown <> " of " <> show total <> " shown. "), button "btn" More "Show more" ]
-      else h "p" [ at "class" "more" ] [ text_ (show total <> (if total == 1 then " row." else " rows.")) ]
+    movieCard :: State -> Movie -> Nut
+    movieCard s m =
+      h "div" ([ chosenClass s "card" m.id, at "title" m.path ] <> keepFocus m.id <> opening m.id)
+        [ h "div" [ at "class" "poster" ] [ picture m.id, picker m.id ]
+        , h "div" [ at "class" "what" ]
+            [ h "b" [] [ text_ m.title ]
+            , h "small" []
+                [ text_
+                    ( (if m.year == "" then "" else m.year <> " \x00b7 ") <> (if m.height == "" || m.height == "0" then "" else m.height <> "p ") <> m.codec <> " " <> sizeSaid m.bytes
+                        <> (if m.stage == "library" then "" else " \x00b7 " <> m.stage)
+                        <> (if m.tmdb == "" then " \x00b7 not placed" else "")
+                    )
+                ]
+            , badges s m.id
+            ]
+        ]
+
+    showCard :: Series -> Nut
+    showCard show_ =
+      h "button" ([ at "class" "card", at "type" "button", on "click" \_ -> push (OpenShow show_) ] <> keepFocus ("show " <> show_.id))
+        [ h "div" [ at "class" "poster" ] [ picture show_.file ]
+        , h "div" [ at "class" "what" ]
+            [ h "b" [] [ text_ show_.name ]
+            , h "small" [] [ text_ ((if show_.year == "" then "" else show_.year <> " \x00b7 ") <> show show_.episodes <> " episodes, " <> show show_.seasons <> (if show_.seasons == 1 then " season" else " seasons")) ]
+            ]
+        ]
+
+    -- Cards are held twelve to a group, and the groups are the rows of
+    -- their list: twelve divides by the three, four and six columns the
+    -- stylesheet lays cards out in, so every group is as tall as the next.
+    cardsOf :: forall a. (State -> Array a) -> (State -> a -> Nut) -> State -> Nut
+    cardsOf held card s =
+      h "div" [ at "class" "vlist vcards", on "scroll" (scrolled RowsPane) ]
+        [ (pure s <|> rowsWinEv) <#~> \x ->
+            windowOf ((length (held x) + 11) / 12) x.wins.rows \g ->
+              h "div" [ at "class" "cards" ] (map (card x) (slice (g * 12) (g * 12 + 12) (held x)))
+        ]
 
     list :: State -> Nut
     list s = case s.tab of
       MusicTab ->
         h "div" [ at "class" "list" ]
-          [ h "table" [ at "class" "rows" ]
-              [ h "thead" []
-                  [ h "tr" []
-                      [ h "th" [] [], sortHead s "title" "Title", sortHead s "artist" "Artist", sortHead s "album" "Album", sortHead s "year" "Year", sortHead s "genre" "Genre"
-                      , h "th" [] [ text_ "#" ], h "th" [] [ text_ "Kind" ], h "th" [] [ text_ "Length" ]
-                      ]
-                  ]
-              , h "tbody" []
-                  ( s.tracks <#> \t ->
-                      h "tr" ([ chosenClass s "row" t.path, at "title" t.path ] <> choosing t.path)
-                        [ h "td" [] [ badges s t.path ]
-                        , h "td" [ at "class" "main" ] [ text_ (if t.title == "" then nameOf t.path else t.title) ]
-                        , h "td" [] [ text_ t.artist ]
-                        , h "td" [] [ text_ t.album ]
-                        , h "td" [] [ text_ (String.take 4 (if t.originalDate == "" then t.date else t.originalDate)) ]
-                        , h "td" [ at "class" (if t.genre == "" then "none" else "") ] [ text_ (if t.genre == "" then "none" else t.genre) ]
-                        , h "td" [] [ text_ t.track ]
-                        , h "td" [] [ text_ t.codec ]
-                        , h "td" [] [ text_ (lengthSaid t.ms) ]
-                        ]
-                  )
+          [ h "div" [ at "class" "trow thead" ]
+              [ h "span" [ at "class" "m" ] [], h "span" [ at "class" "t" ] [ sortHead s "title" "Title" ], h "span" [ at "class" "ar" ] [ sortHead s "artist" "Artist" ]
+              , h "span" [ at "class" "al" ] [ sortHead s "album" "Album" ], h "span" [ at "class" "yr" ] [ sortHead s "year" "Year" ], h "span" [ at "class" "ge" ] [ sortHead s "genre" "Genre" ]
+              , h "span" [ at "class" "no" ] [ text_ "#" ], h "span" [ at "class" "kd" ] [ text_ "Kind" ], h "span" [ at "class" "ln" ] [ text_ "Length" ]
               ]
-          , more (length s.tracks) s.trackTotal
+          , h "div" [ at "class" "vlist vrows", on "scroll" (scrolled RowsPane) ]
+              [ (pure s <|> rowsWinEv) <#~> \x ->
+                  windowOf (length x.tracks) x.wins.rows \i -> maybe blank (trackRow x) (index x.tracks i)
+              ]
+          , (pure s <|> rowsWinEv) <#~> \x -> tally (length x.tracks) x.trackTotal
           ]
       MoviesTab ->
         h "div" [ at "class" "list" ]
@@ -278,58 +380,28 @@ app push states = Deku.do
               ( [ Tuple "title" "Title", Tuple "year" "Year", Tuple "added" "Newest", Tuple "size" "Size" ] <#> \(Tuple name label) ->
                   button (if s.sort == name || (s.sort == "" && name == "title") then "chip on" else "chip") (SortBy name) (label <> (if s.sort == name && s.desc then " \x25bc" else ""))
               )
-          , h "div" [ at "class" "cards" ]
-              ( s.movies <#> \m ->
-                  h "div" ([ chosenClass s "card" m.id, at "title" m.path ] <> opening m.id)
-                    [ h "div" [ at "class" "poster" ] [ picture m.id, picker m.id ]
-                    , h "div" [ at "class" "what" ]
-                        [ h "b" [] [ text_ m.title ]
-                        , h "span" [] [ text_ (if m.year == "" then "" else " " <> m.year) ]
-                        , h "small" []
-                            [ text_
-                                ( (if m.height == "" || m.height == "0" then "" else m.height <> "p ") <> m.codec <> " " <> sizeSaid m.bytes
-                                    <> (if m.stage == "library" then "" else " \x00b7 " <> m.stage)
-                                    <> (if m.tmdb == "" then " \x00b7 not placed" else "")
-                                )
-                            ]
-                        , badges s m.id
-                        ]
-                    ]
-              )
-          , more (length s.movies) s.movieTotal
+          , cardsOf _.movies movieCard s
+          , (pure s <|> rowsWinEv) <#~> \x -> tally (length x.movies) x.movieTotal
           ]
       TvTab -> case s.open of
         Nothing ->
           h "div" [ at "class" "list" ]
-            [ h "div" [ at "class" "cards" ]
-                ( s.shows <#> \show_ ->
-                    h "button" [ at "class" "card", at "type" "button", on "click" \_ -> push (OpenShow show_) ]
-                      [ h "div" [ at "class" "poster" ] [ picture show_.file ]
-                      , h "div" [ at "class" "what" ]
-                          [ h "b" [] [ text_ show_.name ]
-                          , h "span" [] [ text_ (if show_.year == "" then "" else " " <> show_.year) ]
-                          , h "small" [] [ text_ (show show_.episodes <> " episodes in " <> show show_.seasons <> (if show_.seasons == 1 then " season" else " seasons")) ]
-                          ]
-                      ]
-                )
-            , more (length s.shows) (length s.shows)
+            [ cardsOf _.shows (const showCard) s
+            , tally (length s.shows) (length s.shows)
             ]
         Just show_ ->
           h "div" [ at "class" "list" ]
             [ h "p" [ at "class" "crumb" ] [ button "btn" CloseShow "\x2039 Shows", h "b" [] [ text_ (" " <> show_.name) ] ]
-            , h "table" [ at "class" "rows" ]
-                [ h "thead" [] [ h "tr" [] [ h "th" [] [], h "th" [] [ text_ "Episode" ], h "th" [] [ text_ "Title" ], h "th" [] [ text_ "Picture" ], h "th" [] [ text_ "File" ] ] ]
-                , h "tbody" []
-                    ( s.episodes <#> \e ->
-                        h "tr" ([ chosenClass s "row" e.id, at "title" e.path ] <> opening e.id)
-                          [ h "td" [] [ picker e.id, badges s e.id ]
-                          , h "td" [] [ text_ ("S" <> two e.season <> "E" <> two e.episode) ]
-                          , h "td" [ at "class" "main" ] [ text_ e.title ]
-                          , h "td" [] [ text_ ((if e.height == "" || e.height == "0" then "" else e.height <> "p ") <> e.codec) ]
-                          , h "td" [] [ text_ (nameOf e.path) ]
-                          ]
-                    )
-                ]
+            , h "div" [ at "class" "vlist episodes" ]
+                ( s.episodes <#> \e ->
+                    h "div" ([ chosenClass s "erow" e.id, at "title" e.path ] <> opening e.id)
+                      [ h "span" [ at "class" "m" ] [ picker e.id, badges s e.id ]
+                      , h "span" [ at "class" "no" ] [ text_ ("S" <> two e.season <> "E" <> two e.episode) ]
+                      , h "span" [ at "class" "t" ] [ text_ (if e.title == "" then nameOf e.path else e.title) ]
+                      , h "span" [ at "class" "kd" ] [ text_ ((if e.height == "" || e.height == "0" then "" else e.height <> "p ") <> e.codec) ]
+                      , h "span" [ at "class" "fl" ] [ text_ (nameOf e.path) ]
+                      ]
+                )
             ]
       ReviewTab -> blank
       where
@@ -680,11 +752,25 @@ app push states = Deku.do
         [ h "h1" [] [ text_ "filebort ", h "b" [] [ text_ "desk" ] ]
         , h "nav" [] [ tabButton MusicTab "Music", tabButton MoviesTab "Movies", tabButton TvTab "TV", tabButton ReviewTab "Review" ]
         , h "div" [ at "class" "find" ]
-            [ h "input" [ at "type" "search", at "placeholder" "Find", at "aria-label" "Find", on "input" (typing TypeQ), on "keydown" (entered Search) ] []
-            , button "btn" Search "Find"
-            ]
+            [ h "input" [ at "type" "search", at "placeholder" "Find", at "aria-label" "Find", at "enterkeyhint" "search", on "input" (typing TypeQ), on "keydown" (entered Search) ] [] ]
+        -- A line along the foot of the header while something is on its way.
+        , h "div" [ atE "class" (state <#> \s -> if s.loading then "busy on" else "busy") ] []
         ]
     , navEv <#~> \s -> h "div" [ at "class" "under" ] [ away "The music desk" s.music, away "The movie and TV desk" s.video, filters s ]
+    , h "div" [ atE "class" (navEv <#> \s -> if s.tab == MusicTab then "cols" else "cols off") ]
+        [ h "div" [ at "class" "three" ]
+            [ column Genre GenrePane "Genre" genreEv genreWinEv _.genre _.genres _.wins.genre
+            , column Artist ArtistPane "Artist" artistEv artistWinEv _.artist _.artists _.wins.artist
+            , column Album AlbumPane "Album" albumEv albumWinEv _.album _.albums _.wins.album
+            ]
+        ]
+    , h "main" [ atE "class" (navEv <#> \s -> if s.tab == ReviewTab then "work off" else "work") ]
+        [ rowsEv <#~> list
+        -- On a narrow screen this is a sheet at the foot, there only
+        -- while something is chosen or a batch is being written.
+        , h "aside" [ atE "class" (state <#> \s -> if null s.picked && s.batch == Nothing then "" else "has") ] [ panelEv <#~> side, batchEv <#~> batchSaid ]
+        ]
+    , h "div" [ atE "class" (navEv <#> \s -> if s.tab == ReviewTab then "reviewing" else "reviewing off") ] [ reviewEv <#~> reviewOf ]
     -- What was just said, by the control that opens the console.
     , h "button" [ atE "class" (state <#> \s -> if s.said == "" then "said quiet" else "said"), at "type" "button", at "title" "Open the console", on "click" \_ -> push ToggleConsole ]
         [ h "b" [] [ text_ "Console" ], h "span" [ at "role" "status" ] [ text (state <#> _.said) ] ]
@@ -694,13 +780,6 @@ app push states = Deku.do
             if null s.log then h "p" [ at "class" "hint" ] [ text_ "Nothing has been said yet." ]
             else h "ol" [ at "class" "log" ] (s.log <#> \l -> h "li" [] [ text_ l ])
         ]
-    , h "div" [ atE "class" (navEv <#> \s -> if s.tab == MusicTab then "cols" else "cols off") ]
-        [ colsEv <#~> \s -> h "div" [ at "class" "three" ] [ column Genre "Genre" s.genre s.genres, column Artist "Artist" s.artist s.artists, column Album "Album" s.album s.albums ] ]
-    , h "main" [ atE "class" (navEv <#> \s -> if s.tab == ReviewTab then "work off" else "work") ]
-        [ rowsEv <#~> list
-        , h "aside" [] [ panelEv <#~> side, batchEv <#~> batchSaid ]
-        ]
-    , h "div" [ atE "class" (navEv <#> \s -> if s.tab == ReviewTab then "reviewing" else "reviewing off") ] [ reviewEv <#~> reviewOf ]
     , detailEv <#~> detailOf
     , sheetEv <#~> sheetOf
     ]

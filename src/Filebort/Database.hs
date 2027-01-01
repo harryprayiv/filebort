@@ -164,7 +164,7 @@ common = "original_path = EXCLUDED.original_path, original_name = EXCLUDED.origi
 upsertMovieFile :: Store -> FilePath -> Text -> (Maybe Text, Maybe Int, Maybe Int) -> Text -> Probed -> IO ()
 upsertMovieFile (Store db) path name (title, year, tmdb) stage p =
   run db (facts path name p <> [ title >>= t, year >>= n, tmdb >>= n, t stage ]) $
-    "INSERT INTO files (crc32, size_bytes, original_path, original_name, duration_sec, video_codec, width, height, bit_depth, probe_json, hint_title, hint_year, hint_tmdb_id, stage) SELECT c1, c2::bigint, c3, c4, c5::double precision, c6, c7::integer, c8::integer, c9::integer, c10, c11, c12::integer, c13::integer, c14 FROM _in ON CONFLICT (crc32, size_bytes) DO UPDATE SET "
+    "INSERT INTO files (crc32, size_bytes, original_path, original_name, source_name, duration_sec, video_codec, width, height, bit_depth, probe_json, hint_title, hint_year, hint_tmdb_id, stage) SELECT c1, c2::bigint, c3, c4, c4, c5::double precision, c6, c7::integer, c8::integer, c9::integer, c10, c11, c12::integer, c13::integer, c14 FROM _in ON CONFLICT (crc32, size_bytes) DO UPDATE SET "
       <> common
       <> ", hint_tmdb_id = COALESCE(EXCLUDED.hint_tmdb_id, files.hint_tmdb_id), stage = EXCLUDED.stage, probed_at = NOW()"
 
@@ -173,7 +173,7 @@ upsertMovieFile (Store db) path name (title, year, tmdb) stage p =
 upsertEpisodeFile :: Store -> FilePath -> Text -> (Maybe Text, Maybe Int, Maybe Int, Maybe Text, Maybe Int, Maybe Int) -> Text -> Probed -> IO ()
 upsertEpisodeFile (Store db) path name (title, year, showId, imdb, season, episode) stage p =
   run db (facts path name p <> [ title >>= t, year >>= n, showId >>= n, imdb >>= t, season >>= n, episode >>= n, t stage ]) $
-    "INSERT INTO files (crc32, size_bytes, original_path, original_name, duration_sec, video_codec, width, height, bit_depth, probe_json, hint_title, hint_year, hint_show_tmdb_id, hint_imdb_id, hint_season, hint_episode, stage, media_kind) SELECT c1, c2::bigint, c3, c4, c5::double precision, c6, c7::integer, c8::integer, c9::integer, c10, c11, c12::integer, c13::integer, c14, c15::integer, c16::integer, c17, 'episode' FROM _in ON CONFLICT (crc32, size_bytes) DO UPDATE SET "
+    "INSERT INTO files (crc32, size_bytes, original_path, original_name, source_name, duration_sec, video_codec, width, height, bit_depth, probe_json, hint_title, hint_year, hint_show_tmdb_id, hint_imdb_id, hint_season, hint_episode, stage, media_kind) SELECT c1, c2::bigint, c3, c4, c4, c5::double precision, c6, c7::integer, c8::integer, c9::integer, c10, c11, c12::integer, c13::integer, c14, c15::integer, c16::integer, c17, 'episode' FROM _in ON CONFLICT (crc32, size_bytes) DO UPDATE SET "
       <> common
       <> ", hint_show_tmdb_id = COALESCE(EXCLUDED.hint_show_tmdb_id, files.hint_show_tmdb_id), hint_imdb_id = COALESCE(EXCLUDED.hint_imdb_id, files.hint_imdb_id), hint_season = COALESCE(EXCLUDED.hint_season, files.hint_season), hint_episode = COALESCE(EXCLUDED.hint_episode, files.hint_episode), stage = EXCLUDED.stage, media_kind = EXCLUDED.media_kind, probed_at = NOW()"
 
