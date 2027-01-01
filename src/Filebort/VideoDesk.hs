@@ -157,6 +157,7 @@ module Filebort.VideoDesk
   , Asking (..)
   , desk
   , searchRows
+  , nameShown
   , stillArgs
   , schema
   , sortOf
@@ -182,6 +183,8 @@ import Filebort.Database (Store)
 import Filebort.Database qualified as Store
 import Filebort.Art qualified as Art
 import Filebort.Fetch (Net)
+import Filebort.Naming (basenameNoExt)
+import Filebort.Release (readName)
 import Filebort.Stages (Config, Match (..), acrossMounts, again, assignEpisode, assignShow, matchOf, sayMovie, sidecars)
 import Filebort.SubAudit (asideSubtitle, fetchFile, nameSubtitle, subtitlesOf)
 import Filebort.VideoFacts (Probed (..), probedFromJson)
@@ -361,6 +364,24 @@ searchRows kind body = case Json.parse body of
             , Just (word "poster_path" r)
             ]
 
+-- | The title and year a movie file was read as, where a row gives its
+-- name, an NFO's title and an NFO's year at these places: the NFO's
+-- when it gave both, which is when the resolver goes by it, and
+-- otherwise what the file's name says. The database keeps only what an
+-- NFO said, so the name is read here
+-- (.inference/filebort-desk.allium, NameIsRead).
+nameShown :: Int -> Int -> Int -> [Maybe ByteString] -> [Maybe ByteString]
+nameShown nameAt titleAt yearAt row = case (cell nameAt, cell titleAt, cell yearAt) of
+  (_, Just _, Just _) -> row
+  (Just name, _, _) ->
+    let (title, year) = readName (basenameNoExt (decodeUtf8With lenientDecode name))
+     in [ if i == titleAt then Just (encodeUtf8 title) else if i == yearAt then B.pack . show <$> year else c | (i, c) <- zip [ 0 .. ] row ]
+  _ -> row
+  where
+    cell i = case drop i row of
+      Just v : _ | not (B.null v) -> Just v
+      _ -> Nothing
+
 -- | What ffmpeg is run with for one still. The seek comes before the
 -- input, so ffmpeg jumps to the keyframe before that second. With
 -- `keyOnly` it decodes keyframes only (-skip_frame nokey) and the
@@ -415,7 +436,7 @@ route v held stills r body = case (target r, method r) of
     | t == "/v1/episodes" -> case numbers "show" of
         (n : _) -> answering tsv (\db -> ask db "" "" n >> rows db episodesStatement)
         [] -> refuse "say which: a line of show and its number"
-    | t == "/v1/pending" -> answering tsv (`rows` pendingStatement)
+    | t == "/v1/pending" -> answering (tsv . map (\row -> if take 1 row == [ Just "file" ] then nameShown 2 4 5 row else row)) (`rows` pendingStatement)
     | t == "/v1/assign" -> case (numbers "file", numbers "tmdb") of
         (file : _, movie : _) -> tmdbWork $ \cfg store raw ->
           either (\why -> plain 400 (text why <> "\n")) (const (plain 200 "ok\n")) <$> sentBack store [ file ] (sayMovie cfg store raw file movie)
@@ -453,7 +474,7 @@ route v held stills r body = case (target r, method r) of
           found <- withDb v held (\db -> ask db "" "" n >> (,) <$> rows db fileStatement <*> rows db whereStatement)
           case found of
             Left why -> pure (plain 503 (B.pack why <> "\n"))
-            Right (facts, place) -> tsv . (facts <>) <$> care place
+            Right (facts, place) -> tsv . (map (\row -> if take 1 row == [ Just "file" ] && take 1 (drop 2 row) == [ Just "movie" ] then nameShown 3 7 8 row else row) facts <>) <$> care place
         [] -> refuse "say which: a line of file and its id"
     -- One of a video's own subtitle files given the name a player
     -- looks for, in the language a person says.

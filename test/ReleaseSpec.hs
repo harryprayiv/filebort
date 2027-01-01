@@ -75,6 +75,60 @@ spec = describe "reading a release name and weighing TMDB's candidates" $ do
       asked <- newIORef []
       out <- resolveMovie (api asked []) "The Big Gundown (1966) [x265].mkv" 5640 noHint
       out `shouldBe` MovieNoResults
+  describe "a movie named with its series before its title" $ do
+    let trousers = "Wallace & Gromit\42889 The Wrong Trousers (1993) (1080p BluRay x265 Ghost).mkv"
+        loaf = "Wallace & Gromit\42889 A Matter of Loaf and Death (2008) (1080p BluRay x265 Ghost).mkv"
+        shave = "Wallace & Gromit\42889 A Close Shave (1995) (1080p BluRay x265 Ghost).mkv"
+        movie i title date = Candidate i title title date 5
+        noHint = MovieHint Nothing Nothing Nothing
+        run name seconds answers = do
+          seen <- newIORef []
+          let api =
+                Api
+                  { searchMovies = \t y -> modifyIORef' seen (<> [ (t, y) ]) >> pure (Right (maybe [] id (lookup (t, y) answers)))
+                  , movieDetails = \i -> pure (Right (Movie i Nothing "found" Nothing (if i == 9 then 110 else 30)))
+                  , searchShows = \_ -> pure (Right [])
+                  , showDetails = \_ -> pure (Left "not asked")
+                  , seasonOf = \_ _ -> pure (Left "not asked")
+                  , findShowByImdb = \_ -> pure (Left "not asked")
+                  }
+          out <- resolveMovie api name seconds noHint
+          (,) out <$> readIORef seen
+        placedAs out = case out of
+          MovieResolved m s _ -> Just (mTmdb m, s)
+          _ -> Nothing
+    it "is asked for with a plain colon, and is TMDB's title outright" $ do
+      (a, askedA) <- run trousers 1740 [ (("Wallace & Gromit: The Wrong Trousers", 1993), [ movie 531 "The Wrong Trousers" "1993-12-17" ]) ]
+      placedAs a `shouldBe` Just (531, 50)
+      askedA `shouldBe` [ ("Wallace & Gromit: The Wrong Trousers", 1993) ]
+      (b, _) <- run loaf 1740 [ (("Wallace & Gromit: A Matter of Loaf and Death", 2008), [ movie 14447 "A Matter of Loaf and Death" "2008-12-25" ]) ]
+      placedAs b `shouldBe` Just (14447, 50)
+    it "is taken with TMDB's year one off, as any title outright is" $ do
+      (a, _) <- run shave 1800 [ (("Wallace & Gromit: A Close Shave", 1995), [ movie 532 "A Close Shave" "1996-04-10" ]) ]
+      placedAs a `shouldBe` Just (532, 40)
+    it "is not taken for its short name where a candidate has the whole title" $
+      scoreMovies (Parsed "Spider-Man: Homecoming" 2017) [ movie 1 "Spider-Man: Homecoming" "2017-07-05", movie 2 "Homecoming" "2017-01-01" ] `shouldBe` [ (movie 1 "Spider-Man: Homecoming" "2017-07-05", 50), (movie 2 "Homecoming" "2017-01-01", 40) ]
+    it "is asked for by its name alone when TMDB has nothing for the whole, and taken if the length agrees" $ do
+      (a, seen) <- run trousers 1740 [ (("The Wrong Trousers", 1993), [ movie 531 "The Wrong Trousers" "1993-12-17" ]) ]
+      placedAs a `shouldBe` Just (531, 40)
+      seen `shouldBe` [ ("Wallace & Gromit: The Wrong Trousers", 1993), ("Wallace & Gromit: The Wrong Trousers", 0), ("The Wrong Trousers", 1993) ]
+    it "is only offered by its name alone when the length, the year or the title does not agree" $ do
+      let asking found = fst <$> run trousers 1740 [ (("The Wrong Trousers", 1993), [ found ]) ]
+      asking (movie 9 "The Wrong Trousers" "1993-12-17") `shouldReturn` MovieAmbiguous [ (movie 9 "The Wrong Trousers" "1993-12-17", 30) ]
+      asking (movie 3 "The Wrong Trousers" "1994-01-01") `shouldReturn` MovieAmbiguous [ (movie 3 "The Wrong Trousers" "1994-01-01", 30) ]
+      asking (movie 4 "The Wrong Trousers Again" "1993-01-01") `shouldReturn` MovieAmbiguous [ (movie 4 "The Wrong Trousers Again" "1993-01-01", 30) ]
+    it "has a name after each colon or dash standing apart, and none without one" $ do
+      namesAfterSeries "Star Wars: Episode V - The Empire Strikes Back" `shouldBe` [ "Episode V - The Empire Strikes Back", "The Empire Strikes Back" ]
+      namesAfterSeries "Spider-Man" `shouldBe` []
+      namesAfterSeries "Alien:" `shouldBe` []
+  it "reads the look-alikes of marks a file's name cannot hold, and \"&\" as \"and\"" $ do
+    plainMarks "Who\8217s There\65311 A\65295B\65306 C" `shouldBe` "Who's There? A/B: C"
+    normalize "Wallace & Gromit\42889 X" `shouldBe` normalize "Wallace and Gromit: X"
+  it "reads something to search by from every name" $ do
+    readName "Wallace & Gromit\42889 The Wrong Trousers (1993) (1080p BluRay x265 Ghost)" `shouldBe` ("Wallace & Gromit: The Wrong Trousers", Just 1993)
+    readName "Some.Movie.1080p.BluRay.x264-GRP" `shouldBe` ("Some Movie", Nothing)
+    readName "Some Movie (1080p BluRay)" `shouldBe` ("Some Movie", Nothing)
+    readName "1917.1080p" `shouldBe` ("1917", Nothing)
   it "reads a bare year (uniDork: Tmdb.parseReleaseName.bareYear.test)" $
     parseReleaseName "Some.Movie.2004" `shouldBe` Just (Parsed "Some Movie" 2004)
   it "reads a year in brackets before anything else, round ones first" $ do

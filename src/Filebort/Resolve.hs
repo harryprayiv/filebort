@@ -7,7 +7,9 @@
 --   a movie   the TMDB id in an NFO beside it; else a title and year,
 --             from the NFO or read out of the file's name, searched
 --             for and scored (in that year, and if TMDB has nothing
---             there, in any year). Candidates tied at the best score are
+--             there, in any year, and if it has nothing there either,
+--             by what the title has after its series' name: see
+--             `byName`). Candidates tied at the best score are
 --             settled by the one whose running time is within fifteen
 --             minutes of the file's, and failing that by popularity.
 --   a show    the id in a tvshow.nfo; a {tmdb-N} tag in a folder name;
@@ -70,15 +72,32 @@ resolveMovie api fileName seconds hint = case hTmdb hint of
         other -> pure other
       case found of
         Left why -> pure (MovieError why)
+        Right [] | name : _ <- namesAfterSeries (rTitle p) -> byName p { rTitle = name }
         Right candidates -> do
-          let scored = [ (c, scoreMovie p Nothing c) | c <- candidates ]
+          let scored = scoreMovies p candidates
           picked <- pick scored
           case picked of
-            Just (c, s) -> either (const (MovieError "details fetch failed")) (\m -> MovieResolved m s "title_year") <$> movieDetails api (cId c)
+            Just (c, s) -> taken c s
             Nothing -> pure (if null scored then MovieNoResults else MovieAmbiguous scored)
   where
+    taken c s = either (const (MovieError "details fetch failed")) (\m -> MovieResolved m s "title_year") <$> movieDetails api (cId c)
+    -- "Series: Name" where TMDB has nothing for the whole of it. The
+    -- name alone can be many movies' ("The Return"), so an answer is
+    -- taken only when its title, its year and its running time are all
+    -- the file's and no other answer's are. The rest are offered,
+    -- under the score that is enough.
+    byName p = do
+      found <- searchMovies api (rTitle p) (rYear p)
+      case found of
+        Left why -> pure (MovieError why)
+        Right candidates -> do
+          fits <- filterM' within [ (c, ()) | c <- candidates, sameTitle (rTitle p) c, releaseYear (cDate c) == Just (rYear p) ]
+          case fits of
+            [ (only, ()) ] -> taken only scoreThreshold
+            _ | null candidates -> pure MovieNoResults
+            _ -> pure (MovieAmbiguous [ (c, min 30 (scoreMovie p Nothing c)) | c <- candidates ])
     wanted = case (hTitle hint, hYear hint) of
-      (Just t, Just y) -> Just (Parsed t y)
+      (Just t, Just y) -> Just (Parsed (plainMarks t) y)
       _ -> parseReleaseName (basenameNoExt fileName)
     fileMinutes = (if seconds < 0 then 0 else floor seconds) `div` 60 :: Int
     pick scored = case tiedAtBest scored of

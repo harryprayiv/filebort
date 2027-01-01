@@ -3,7 +3,7 @@ module DeskSpec (spec) where
 import Data.ByteString.Char8 qualified as B
 import Data.Either (isLeft)
 import Filebort.Stages (requeued)
-import Filebort.VideoDesk (heldPath, posterNames, searchRows, sidecars, sortOf, stillArgs)
+import Filebort.VideoDesk (heldPath, posterNames, nameShown, searchRows, sidecars, sortOf, stillArgs)
 import Nixtune.Catalog.Api (bodyLines)
 import Nixtune.Catalog.Desk (EditAsk (..), latest, quarantineOf, readEditAsk)
 import Nixtune.Catalog.Marks (Ask (..), Kind (..), maxSubjects, readAsk, reasons)
@@ -27,6 +27,14 @@ having r check = either expectationFailure check r
 
 spec :: Spec
 spec = do
+  describe "the title and year a movie file is shown as" $ do
+    let name = Just "Wallace & Gromit\234\158\137 The Wrong Trousers (1993) (1080p BluRay x265 Ghost).mkv"
+    it "is read from its name when no NFO gave both" $ do
+      nameShown 1 2 3 [ Just "7", name, Nothing, Nothing, Just "x" ] `shouldBe` [ Just "7", name, Just "Wallace & Gromit: The Wrong Trousers", Just "1993", Just "x" ]
+      nameShown 1 2 3 [ Just "7", name, Just "half an NFO", Nothing ] `shouldBe` [ Just "7", name, Just "Wallace & Gromit: The Wrong Trousers", Just "1993" ]
+      nameShown 1 2 3 [ Just "7", Just "Some.Movie.1080p.mkv", Nothing, Nothing ] `shouldBe` [ Just "7", Just "Some.Movie.1080p.mkv", Just "Some Movie", Nothing ]
+    it "is the NFO's when it gave both" $
+      nameShown 1 2 3 [ Just "7", name, Just "Heat", Just "1995" ] `shouldBe` [ Just "7", name, Just "Heat", Just "1995" ]
   describe "a request about marks" $ do
     it "reads a kind, a reason, a note, who, and every subject with what it is called" $ do
       having (asked [ [ "kind", "wrong" ], [ "value", "bad_copy" ], [ "note", " cuts out " ], [ "by", "living room tv" ], [ "subject", "abc", "Loose/odd.ogg" ], [ "subject", "def" ] ]) $ \a -> do

@@ -1,6 +1,6 @@
 # filebort handoff
 
-Written 2026-12-27, last changed 12:00 on 2026-12-31. The spec is `.inference/filebort.allium`; its DIRECTION section holds the same decisions and plan as this file, and the two must be changed together. The music half has a spec of its own, `.inference/filebort-music.allium`, which is nixtune's catalog spec carried over.
+Written 2026-12-27, last changed 13:37 on 2027-01-01. The spec is `.inference/filebort.allium`; its DIRECTION section holds the same decisions and plan as this file, and the two must be changed together. The music half has a spec of its own, `.inference/filebort-music.allium`, which is nixtune's catalog spec carried over.
 
 ## What filebort is
 
@@ -872,6 +872,20 @@ Not tried: blade. Not built: saying by hand which cut a copy is, which is the on
 - `nix/module/filebort.nix`: the one module. It imports `music.nix` (`services.filebort.music`), `video.nix` (`services.filebort.video`) and `desk.nix` (`services.filebort.desk`), holds `services.filebort.package`, and puts the one `filebort` command on the PATH.
 - `.inference/filebort.allium`: the spec, the decisions, the plan, the test results. `.inference/filebort-music.allium`: the music half's spec. `.inference/filebort-desk.allium`: the desk's.
 - Outside the repository: `flake.nix` and `hosts/blade.nix` for neoblade-config, both held until the tests are done, and `keys-to-blade.sh`.
+
+## 2027-01-01, 13:37: movies named with their series first, and the empty Find box
+
+Harry: `Wallace & Gromit꞉ A Matter of Loaf and Death (2008) (1080p BluRay x265 Ghost).mkv` and `Wallace & Gromit꞉ The Wrong Trousers (1993) (1080p BluRay x265 Ghost).mkv` were not placed, and the desk's TMDB search box was empty for them.
+
+Found. (1) The desk: `/v1/file` and `/v1/pending` gave `files.hint_title`, which the movie side fills from an NFO only. So the Find box was empty and Review said "read as" with nothing after it for every movie without an NFO, and the search that runs by itself when a file is opened did not run. It had been so since the page was first made on 2026-12-31, against the spec's own rule PageShowsOneFile. (2) The resolver: both names were read correctly, title and year. TMDB's titles are `The Wrong Trousers` and `A Matter of Loaf and Death`, so each scored exactly 40 where 40 is needed. `A Close Shave (1995)` (1996 at TMDB) scored 30 and was rejected. The movie name reader had not changed since 2026-12-28.
+
+NOT KNOWN: why blade had not placed the two he named. With TMDB's website's answers the old program places both at 40. blade's journal says which it was; the command was given to him.
+
+Built. Rules SeriesBeforeTitle (`filebort.allium`) and NameIsRead (`filebort-desk.allium`), written first. `Release.hs`: `plainMarks`, `namesAfterSeries`, `readName`, `sameTitle`, `scoreMovies`; "&" is compared as "and". `Resolve.hs`: the whole title is asked for with plain marks, and the name alone when TMDB has nothing for the whole. `VideoDesk.hs`: `nameShown`. Because titles with a look-alike mark are asked for in new words, what `tmdb_search_cache` kept for the old words is not used for them.
+
+Tried here on GHC 9.4.7: no warnings in program or tests, 543 tests, 0 failures, ten of them new. The old and new programs side by side on PostgreSQL 16 with real video files under these names and a stand-in for TMDB giving its website's titles and dates: old, every title and year empty in `/v1/pending` and `/v1/file`, scores 40, 40, 30; new, every title and year given, scores 50, 50, 40. NOT TRIED: his build; TMDB's API itself (the workspace cannot reach it; its website was read instead); the page in a browser; blade.
+
+Seen and not changed: `Plan.movieHint` reads every NFO in a video's folder, so one stray movie NFO lying directly in the movie queue speaks for every loose video there. And a search TMDB answered with nothing, or a failure uniDork recorded, is kept for ever and not asked again.
 
 ## Standing rules for whoever works on this next
 

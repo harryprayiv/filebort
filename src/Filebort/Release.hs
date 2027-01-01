@@ -12,6 +12,8 @@ module Filebort.Release
   ( Parsed (..)
   , tokenize
   , cleanTitle
+  , plainMarks
+  , namesAfterSeries
   , normalize
   , unaccent
   , tokenAsYear
@@ -19,10 +21,13 @@ module Filebort.Release
   , findYearIndex
   , isQualityToken
   , parseReleaseName
+  , readName
   , releaseYear
   , overlapPercent
   , Candidate (..)
   , scoreMovie
+  , scoreMovies
+  , sameTitle
   , scoreShow
   , scoreThreshold
   , tiedAtBest
@@ -50,9 +55,41 @@ tokenize = filter (not . T.null) . T.split (`elem` ("._ " :: String))
 cleanTitle :: Text -> Text
 cleanTitle = T.strip . T.intercalate " " . tokenize
 
+-- | The marks a file's name cannot hold, or that are awkward in one,
+-- are often written with a character that looks the same: a colon as
+-- U+A789 or U+FF1A, a question mark as U+FF1F. Each is the plain mark
+-- here, so that a title is asked for and shown as it is written
+-- everywhere else.
+plainMarks :: Text -> Text
+plainMarks = T.map (\c -> M.findWithDefault c c marks)
+  where
+    marks =
+      M.fromList $
+        zip "\42889\65306\8758\720\1417" (repeat ':')
+          <> zip "\65295\8260\8725\10744" (repeat '/')
+          <> zip "\65340\8726\10741" (repeat '\\')
+          <> zip "\8216\8217\700\65287" (repeat '\'')
+          <> zip "\8220\8221\65282" (repeat '"')
+          <> zip "\65290\8727" (repeat '*')
+          <> zip "\65372\8739" (repeat '|')
+          <> [ ('\65311', '?'), ('\65281', '!'), ('\65286', '&'), ('\65308', '<'), ('\65310', '>'), ('\160', ' ') ]
+
+-- | What a title calls the movie after the name of its series:
+-- "Wallace & Gromit: The Wrong Trousers" has "The Wrong Trousers". A
+-- title with several such marks has a name after each, the longest
+-- first (.inference/filebort.allium, SeriesBeforeTitle).
+namesAfterSeries :: Text -> [Text]
+namesAfterSeries title = filter (not . T.null . normalize) (map (T.intercalate " ") (after (T.words (T.replace ":" ": " (plainMarks title)))))
+  where
+    after = \case
+      w : rest@(_ : _)
+        | ":" `T.isSuffixOf` w || w `elem` [ "-", "\8211", "\8212" ] -> rest : after rest
+        | otherwise -> after rest
+      _ -> []
+
 -- | A title as titles are compared: lower case, accents taken off the
 -- Latin letters, quotes and asterisks dropped, marks turned to spaces,
--- "+" read as "plus", a raised digit read as the digit standing apart,
+-- "+" read as "plus" and "&" as "and", a raised digit read as the digit standing apart,
 -- a leading "the", "an" or "a" dropped. So "Zat\244ichi" is "zatoichi",
 -- "M*A*S*H" is "mash", "The Great Buddha+" is "great buddha plus" and
 -- "The Accountant\178" is "accountant 2".
@@ -63,10 +100,11 @@ normalize t
   | Just rest <- T.stripPrefix "a " joined = rest
   | otherwise = joined
   where
-    dropped = T.filter (`notElem` ("'\"`*\8216\8217\8220\8221" :: String)) (T.toLower (unaccent t))
+    dropped = T.filter (`notElem` ("'\"`*" :: String)) (T.toLower (unaccent (plainMarks t)))
     spaced = T.concatMap mark dropped
     mark c
-      | c `elem` (".,:\42889\720;!?()[]{}-\8211\8212_&/" :: String) = " "
+      | c `elem` (".,:;!?()[]{}<>|\\-\8211\8212_/" :: String) = " "
+      | c == '&' = " and "
       | c == '+' = " plus "
       | Just d <- lookup c raised = T.pack [ ' ', d ]
       | otherwise = T.singleton c
@@ -144,14 +182,24 @@ qualityTokens =
 parseReleaseName :: Text -> Maybe Parsed
 parseReleaseName name = case findEnclosedYearAny name of
   Just (before, year) ->
-    let cleaned = cleanTitle before
+    let cleaned = plainMarks (cleanTitle before)
      in if T.null cleaned then Nothing else Just (Parsed cleaned year)
   Nothing -> do
-    let tokens = tokenize name
+    let tokens = tokenize (plainMarks name)
     i <- findYearIndex tokens
     year <- listToMaybe (drop i tokens) >>= tokenAsYear
     let title = T.strip (T.intercalate " " (filter (not . isQualityToken) (take i tokens)))
     if T.null title then Nothing else Just (Parsed title year)
+
+-- | What a movie file's name is read as, for a person to see and
+-- search by: the title and year `parseReleaseName` gives, or, for a
+-- name with no year, its words before the first one about quality.
+readName :: Text -> (Text, Maybe Int)
+readName name = case parseReleaseName name of
+  Just p -> (rTitle p, Just (rYear p))
+  Nothing -> (if T.null early then plainMarks (cleanTitle name) else early, Nothing)
+  where
+    early = T.intercalate " " (takeWhile (not . isQualityToken . T.dropAround (`elem` ("[](){}" :: String))) (tokenize (plainMarks name)))
 
 -- | The year a TMDB date starts with.
 releaseYear :: Text -> Maybe Int
@@ -202,6 +250,24 @@ yearScore wanted c = case (wanted, releaseYear (cDate c)) of
 -- an NFO gave.
 scoreMovie :: Parsed -> Maybe Int -> Candidate -> Int
 scoreMovie p hint c = (if hint == Just (cId c) then 50 else 0) + titleScore 30 (rTitle p) c + yearScore (Just (rYear p)) c
+
+-- | Whether a title is a candidate's own, in English or as it was
+-- first called.
+sameTitle :: Text -> Candidate -> Bool
+sameTitle title c = titleScore 1 title c == 1
+
+-- | What TMDB answered for a movie's whole title, each with its score.
+-- Where nothing there is called the whole title outright, one called
+-- what the title has after its series' name is that movie as surely:
+-- TMDB knows it by the series' name too, or it would not have been
+-- the answer.
+scoreMovies :: Parsed -> [Candidate] -> [(Candidate, Int)]
+scoreMovies p candidates
+  | any (sameTitle (rTitle p)) candidates = [ (c, whole c) | c <- candidates ]
+  | otherwise = [ (c, maximum (whole c : [ scoreMovie p { rTitle = name } Nothing c | name <- names, sameTitle name c ])) | c <- candidates ]
+  where
+    whole = scoreMovie p Nothing
+    names = namesAfterSeries (rTitle p)
 
 -- | A show: 40 for the title outright, since a show is often named
 -- with no year at all.

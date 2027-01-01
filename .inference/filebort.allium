@@ -643,11 +643,16 @@ rule ResolveMovie {
                          "Title (1999)" or "Title [1999]", else the tokens before the year,
                          the year being the first one followed by a quality word, else the last,
                          and never the first token
+            the title is asked for in plain marks: a character that stands in for one a file's
+                name cannot hold (the colon of U+A789, U+FF1A, U+2236, U+02D0 or U+0589, and the
+                other full-width and look-alike marks) is the mark it stands for
             candidates = TMDB /3/search/movie?query=TITLE&year=YEAR
                          and, when that has nothing, /3/search/movie?query=TITLE (any year)
+                         and, when that has nothing and the title is "SERIES: NAME" or
+                         "SERIES - NAME", /3/search/movie?query=NAME&year=YEAR (SeriesBeforeTitle)
             titles are compared lower case, with the accents off Latin letters (U+00C0 to U+024F),
                 quotes and asterisks dropped, marks as spaces, "+" as "plus", a raised digit as
-                the digit standing apart, and a leading "the", "an" or "a" dropped
+                the digit standing apart, "&" as "and", and a leading "the", "an" or "a" dropped
             score = 30 for the title or original title outright (20 at 75% shared words, 10 at 50%)
                   + 20 for the year (10 for a year one off)
             if no candidate scores 40: unresolved, with the candidates said
@@ -662,6 +667,29 @@ rule ResolveMovie {
     -- the 22 rejected files in blade's pending list were that.
     -- NOT DONE: a title in a third language (TMDB's search answers
     -- carry the English and the original title only).
+}
+
+rule SeriesBeforeTitle {
+    -- Added 2027-01-01. Not in uniDork. The owner's files:
+    -- "Wallace & Gromit꞉ The Wrong Trousers (1993)" and
+    -- "Wallace & Gromit꞉ A Matter of Loaf and Death (2008)". TMDB's
+    -- titles are "The Wrong Trousers" and "A Matter of Loaf and Death".
+    -- Each scored 40 where 40 is needed (20 for shared words, 20 for
+    -- the year), so one more candidate of that score, or a year one
+    -- off, left it unplaced: "A Close Shave (1995)" is 1996 at TMDB and
+    -- scored 30.
+    when: a movie's title, as read, has a name after ": " or " - "
+    ensures: among what TMDB answered for the WHOLE title, a candidate called that name outright
+             scores 30 for its title, as the whole title would, unless some candidate there is
+             called the whole title outright
+    ensures: what TMDB answered for the name ALONE is taken only when the name is the
+             candidate's title outright, the year is the file's, the running time is within 15
+             minutes of the file's, and only one candidate is all three: confidence 40
+    ensures: any other answer for the name alone is offered for a person to choose, scored 30 at
+             most, and never taken
+    -- Why the two differ: TMDB answers the whole title only with a
+    -- movie it knows by those words, the series among them. For the
+    -- name alone it answers with anything so called ("The Return").
 }
 
 rule SearchCache {

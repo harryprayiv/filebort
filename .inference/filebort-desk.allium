@@ -365,7 +365,8 @@ rule AssignByHand {
              knows is written, as a manual match the resolver never replaces
     ensures: the reply says whether the match is in the table
     ensures: /v1/pending lists what waits for this: each movie file with no match, and what TMDB
-             offered for it with each offer's score
+             offered for it with each offer's score, and the title and year it was read as
+             (NameIsRead)
     -- NOT TRIED: the workspace cannot reach TMDB. /v1/pending was tried
     -- against rows put in by hand.
 }
@@ -477,6 +478,22 @@ rule ShowSaidForFiles {
     -- Tried 2026-12-31: of two waiting files in one folder,
     -- Severance.S02E03.mkv was placed and "sev finale.mkv" was answered
     -- "no season and episode in its name".
+}
+
+rule NameIsRead {
+    -- Added 2027-01-01, when the owner found the Find box empty and
+    -- "read as" blank for every movie with no NFO. PageShowsOneFile
+    -- said the title read from the name is in the box; /v1/file and
+    -- /v1/pending gave files.hint_title, which the movie side fills
+    -- from an NFO and from nothing else. It had been so since the
+    -- page was first made (2026-12-31).
+    when: /v1/file or /v1/pending gives the title and year of a movie file
+    ensures: an NFO's title and year where the NFO gave both, as the resolver believes them
+    ensures: else the title and year the resolver reads from the name (Release.parseReleaseName),
+             so that the page shows what the resolver searched for
+    ensures: else, for a name with no year, its words before the first one about quality, and
+             no year
+    ensures: nothing is written to the database: the name is read when it is asked for
 }
 
 rule PendingEpisodesAreListed {
