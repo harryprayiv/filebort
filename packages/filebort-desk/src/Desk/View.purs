@@ -470,7 +470,20 @@ app push states = Deku.do
         h "p" [ at "class" "hint" ] [ text_ "This desk has no TMDB key, so nothing is looked up or assigned here." ]
       else
         h "div" [ at "class" "identify" ]
-          [ h "h3" [] [ text_ (if episode then "Which show is this?" else "Which movie is this?") ]
+          [ h "h3" [] [ text_ "What is this?" ]
+          , h "p" [ at "class" "acts" ]
+              [ button (if episode then "chip" else "chip on") (SayKind "movie") "A movie"
+              , button (if episode then "chip on" else "chip") (SayKind "episode") "An episode of a show"
+              ]
+          , if d.as == f.kind then blank
+            else
+              h "p" [ at "class" "hint" ]
+                [ text_
+                    ( "The renamer read this as " <> (if f.kind == "episode" then "an episode" else "a movie") <> ", from the queue it arrived in. Saying what it is moves the file to the "
+                        <> (if episode then "TV" else "movie")
+                        <> " queue, and the next run names it there."
+                    )
+                ]
           , h "p" [ at "class" "acts" ]
               ( [ h "input" [ at "type" "text", at "class" "grow", at "placeholder" "A title, or an IMDB id such as tt0113277", at "value" d.q, on "input" (typing TypeFind), on "keydown" (entered Find) ] [] ]
                   <> (if episode then [] else [ h "input" [ at "type" "text", at "inputmode" "numeric", at "class" "year", at "placeholder" "year", at "value" d.year, on "input" (typing TypeYear), on "keydown" (entered Find) ] [] ])
@@ -517,7 +530,7 @@ app push states = Deku.do
                 ]
           ]
       where
-      episode = f.kind == "episode"
+      episode = d.as == "episode"
 
     detailOf :: State -> Nut
     detailOf s = case s.detail of
@@ -547,7 +560,7 @@ app push states = Deku.do
                           , button "btn warn" OpenWrong "\x2691 Wrong\x2026"
                           , button "btn" OpenLabel "# Label\x2026"
                           ]
-                      , h "h3" [] [ text_ "Stills: the opening, the body, and the last tenth, where the credits are" ]
+                      , h "h3" [] [ text_ "Stills: the opening, the body, and the last tenth, where the credits are. Open one to see it large." ]
                       , if f.seconds <= 0 then h "p" [ at "class" "hint" ] [ text_ "No length is known for this file, so no stills are taken." ]
                         else h "div" [ at "class" "stills" ] (map (still d f) (stillsAt <> d.extra))
                       , if f.seconds <= 0 then blank

@@ -62,13 +62,17 @@
 --                         `filebort movie-assign`, with its check that
 --                         TMDB knows the number. The next run of the
 --                         stages renames the file as that movie. Only
---                         a file that is waiting is taken (Stages.waiting).
+--                         a file that is waiting is taken
+--                         (Stages.waiting), whichever queue it came in
+--                         by: a file read as an episode becomes a
+--                         movie (Stages.sayMovie).
 --
 --   POST /v1/assign-episode
 --                         Say which episode a file is: `file`, `show`
 --                         (the show's TMDB number), `season`, and
 --                         `episode` once for each episode the file
---                         holds. It is `filebort tv-assign`.
+--                         holds. It is `filebort tv-assign`. A file
+--                         read as a movie becomes an episode.
 --
 --   POST /v1/assign-show  Say which show files are of: `show`, and
 --                         `file` once for each. Each file's season and
@@ -101,12 +105,16 @@
 --                         number, its name, season, episode, the
 --                         episode's title, how, how surely).
 --
---   GET  /v1/still/ID/N   One frame of a file as a JPEG 640 wide, from
---                         N thousandths of the way through it (0 to
---                         999). /v1/still/ID/N/big is 1280 wide. ffmpeg
---                         seeks before it reads, so a frame is a short
---                         read; two are made at a time at most. 404
---                         when the file is not there or has no length.
+--   GET  /v1/still/ID/N   The first keyframe at or after N thousandths
+--                         of the way through a file (0 to 999), as a
+--                         JPEG 240 wide. /v1/still/ID/N/big is that
+--                         keyframe at the file's own width, 1920 at
+--                         most. ffmpeg seeks before it reads and
+--                         decodes keyframes only, so a still is one
+--                         frame decoded; two are made at a time at
+--                         most. After a file's last keyframe the frame
+--                         at that point is decoded instead. 404 when
+--                         the file is not there or has no length.
 --
 --   GET  /v1/poster/ID    The picture in a file's folder, for a page
 --                         to show: poster.jpg, folder.jpg or the
@@ -171,7 +179,7 @@ import Data.Text.Encoding (decodeUtf8With, encodeUtf8)
 import Data.Text.Encoding.Error (lenientDecode)
 import Filebort.Database (Store)
 import Filebort.Database qualified as Store
-import Filebort.Stages (Config, acrossMounts, assignEpisode, assignMovie, assignShow, waiting)
+import Filebort.Stages (Config, acrossMounts, assignEpisode, assignShow, sayMovie, sidecars)
 import Filebort.Tmdb (Api (..), Raw (..), apiFrom)
 import Nixtune.Catalog.Api (Request (..), bodyLines, keepable, plain, respond, serveOn, tsv)
 import Nixtune.Catalog.Child (capture)
@@ -241,16 +249,6 @@ sortOf = \case
   "added" -> "coalesce(a.associated_at, f.probed_at)"
   "size" -> "f.size_bytes"
   _ -> "lower(coalesce(m.title, f.original_name))"
-
--- | The names in a folder that go with a video file when it is moved
--- by itself: those that start with its name without the ending,
--- followed by a dot or a hyphen. The video itself is not among them.
-sidecars :: FilePath -> [FilePath] -> [FilePath]
-sidecars video names = [ n | n <- names, n /= video, (stem <> ".") `isPrefixOf` n || (stem <> "-") `isPrefixOf` n ]
-  where
-    stem = case break (== '.') (reverse video) of
-      (_, _ : mets) | not (null mets) -> reverse mets
-      _ -> video
 
 -- | The names a folder's picture can have, for a video of this name,
 -- most wanted first.
@@ -342,14 +340,27 @@ searchRows kind body = case Json.parse body of
             , Just (word "poster_path" r)
             ]
 
--- | What ffmpeg is run with for one frame: the seek comes before the
--- input, so it jumps to the nearest keyframe before that second and
--- reads on from there, and the frame goes to its output as a JPEG.
-stillArgs :: FilePath -> Double -> Int -> [String]
-stillArgs path second width =
-  [ "-nostdin", "-loglevel", "error", "-ss", show (max 0 second), "-i", path, "-frames:v", "1", "-an", "-sn"
-  , "-vf", "scale=" <> show width <> ":-2", "-pix_fmt", "yuvj420p", "-q:v", "6", "-f", "mjpeg", "pipe:1"
-  ]
+-- | What ffmpeg is run with for one still. The seek comes before the
+-- input, so ffmpeg jumps to the keyframe before that second. With
+-- `keyOnly` it decodes keyframes only (-skip_frame nokey) and the
+-- still is the first keyframe at or after the second: one frame
+-- decoded, however long the stretch between keyframes (tried with
+-- ffmpeg 6: a tenth of the time of the other way on a 4K file with
+-- 12.5 s between keyframes). Without it, every frame from the keyframe
+-- to the second is decoded and the still is the frame at the second:
+-- the only way in the last stretch of a file, which has no keyframe
+-- after it. `small` is 240 wide, scaled the fast way, for a row of
+-- stills; otherwise the frame keeps its own width, 1920 at most.
+stillArgs :: FilePath -> Double -> Bool -> Bool -> [String]
+stillArgs path second small keyOnly =
+  [ "-nostdin", "-loglevel", "error" ]
+    <> (if keyOnly then [ "-skip_frame", "nokey" ] else [])
+    <> [ "-ss", show (max 0 second) ]
+    <> (if keyOnly then [ "-noaccurate_seek" ] else [])
+    <> [ "-i", path, "-frames:v", "1", "-an", "-sn", "-dn"
+       , "-vf", if small then "scale=240:-2:flags=fast_bilinear" else "scale='min(1920,iw)':-2"
+       , "-pix_fmt", "yuvj420p", "-q:v", if small then "9" else "4", "-f", "mjpeg", "pipe:1"
+       ]
 
 route :: VideoDesk -> Held -> QSem -> Request -> ByteString -> IO ByteString
 route v held stills r body = case (target r, method r) of
@@ -370,7 +381,7 @@ route v held stills r body = case (target r, method r) of
     , size `elem` [ "", "/big" ]
     , at >= 0
     , at < 1000 ->
-        still n at (if B.null size then 640 else 1280)
+        still n at (B.null size)
   (t, "POST")
     | Just asked <- Marks.route t ls -> either refuse (answering tsv) asked
     | t == "/v1/movies" -> answering tsv (\db -> ask db (word "q") (word "marked") 0 >> rows db moviesStatement)
@@ -380,17 +391,8 @@ route v held stills r body = case (target r, method r) of
         [] -> refuse "say which: a line of show and its number"
     | t == "/v1/pending" -> answering tsv (`rows` pendingStatement)
     | t == "/v1/assign" -> case (numbers "file", numbers "tmdb") of
-        (file : _, movie : _) -> tmdbWork $ \cfg store raw -> do
-          can <- waiting store "movie" file
-          case can of
-            Left why -> pure (plain 400 (text why <> "\n"))
-            Right _ -> do
-              assignMovie cfg store raw file movie
-              now <- Store.fileKind store file
-              written <- withDb v held (\db -> ask db "" "" file >> rows db ("select a.tmdb_id from associations a, vdesk_ask o where a.file_id = o.n and a.match_source = 'manual' and a.tmdb_id = " <> B.pack (show movie)))
-              pure $ case (now, written) of
-                (Just _, Right (_ : _)) -> plain 200 "ok\n"
-                _ -> plain 400 "nothing was written: TMDB does not know that number\n"
+        (file : _, movie : _) -> tmdbWork $ \cfg store raw ->
+          either (\why -> plain 400 (text why <> "\n")) (const (plain 200 "ok\n")) <$> sayMovie cfg store raw file movie
         _ -> refuse "a line of file and its id, and a line of tmdb and the movie's number"
     | t == "/v1/assign-episode" -> case (numbers "file", numbers "show", numbers0 "season", numbers0 "episode") of
         (file : _, ident : _, season : _, eps@(_ : _)) -> tmdbWork $ \cfg store raw ->
@@ -505,7 +507,7 @@ route v held stills r body = case (target r, method r) of
       \ from episode_associations e join shows s on s.tmdb_show_id = e.tmdb_show_id\
       \ left join episodes p on p.tmdb_show_id = e.tmdb_show_id and p.season = e.season and p.episode = e.episode, vdesk_ask o where e.file_id = o.n\
       \ ) whole order by o1, o2"
-    still n at width = do
+    still n at small = do
       found <- withDb v held (\db -> ask db "" "" n >> rows db "select f.original_path, f.duration_sec::text from files f, vdesk_ask o where f.file_id = o.n and f.stage not in ('missing', 'quarantined')")
       case found of
         Right [ [ Just path, Just long ] ] | [ (seconds, "") ] <- reads (B.unpack long) :: [(Double, String)], seconds > 0 -> do
@@ -513,7 +515,13 @@ route v held stills r body = case (target r, method r) of
           if not there
             then pure (plain 404 "the file is not where the database says\n")
             else do
-              got <- bracket_ (waitQSem stills) (signalQSem stills) (capture 40 (vFfmpeg v) (stillArgs (untext path) (seconds * fromIntegral at / 1000) width) "")
+              let second = seconds * fromIntegral at / 1000
+                  taking keyOnly = capture 40 (vFfmpeg v) (stillArgs (untext path) second small keyOnly) ""
+              got <- bracket_ (waitQSem stills) (signalQSem stills) $ do
+                cheap <- taking True
+                -- Nothing came: the second is in the file's last
+                -- stretch, after its last keyframe.
+                if either (const False) ((> 100) . B.length) cheap then pure cheap else taking False
               pure $ case got of
                 Right jpeg | B.length jpeg > 100 -> keepable 86400 "image/jpeg" jpeg
                 Right _ -> plain 404 "ffmpeg found no picture there\n"

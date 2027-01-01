@@ -154,6 +154,16 @@ main = do
   let withShow = after [ PickShow { tmdb: "10", title: "Severance", original: "", date: "2022-02-18", overview: "", poster: "" }, TypeSeason "2", TypeEpisodes "3, 4" ] ep
   check "an episode is assigned with its show, its season and every episode typed"
     (asked (snd (update AssignEpisode withShow)) == [ "POST video/v1/assign-episode file\t11\nshow\t10\nseason\t2\nepisode\t3\nepisode\t4\n" ])
+  -- The gray area (KindIsThePersonsToSay).
+  let asMovie = fst (update (SayKind "movie") (after [ TypeFind "Mini Series" ] ep))
+  check "a file read as an episode can be said to be a movie, and TMDB is then searched for a movie"
+    (asked (snd (update Find asMovie)) == [ "POST video/v1/search kind\tmovie\nq\tMini Series\n" ])
+  check "and it is assigned as a movie by its TMDB number"
+    (asked (snd (update AssignNumber (fst (update (TypeTmdb "777") asMovie)))) == [ "POST video/v1/assign file\t11\ntmdb\t777\n" ])
+  check "a file read as a movie can be said to be an episode, and TMDB is then searched for a show"
+    (asked (snd (update Find (fst (update (SayKind "episode") shown)))) == [ "POST video/v1/search kind\ttv\nq\tMystery Movie\n" ])
+  check "saying the other kind puts away what TMDB answered for the first"
+    (map (\x -> length x.found) (fst (update (SayKind "episode") (fst (update (GotFound "9" (desk "777\tMystery Movie\t\t2019-05-01\t\t\n")) shown)))).detail == Just 0)
   check "a show said for a folder is said for the waiting files of that folder and no others"
     (asked (snd (update AssignFolder withShow)) == [ "POST video/v1/assign-show show\t10\nfile\t10\nfile\t11\n" ])
 

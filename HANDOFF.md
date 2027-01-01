@@ -758,6 +758,17 @@ Harry used it for a day. What he reported, and what was done:
 
 Moved: the TMDB number box that was under Review is now inside the file's own view.
 
+### The third pass, 2026-12-31 19:00
+
+Harry had a mini series that TMDB holds as one movie. Its three files came in by the TV queue, so the renamer read them as episodes and the desk refused his movie id.
+
+- A waiting file's kind is now the person's to say (rule `KindIsThePersonsToSay`). `Stages.waiting` no longer asks the kind. `Stages.sayMovie` and `Stages.assignEpisode` call `Stages.requeue`, which moves the file and the files beside it that carry its name to the other queue by a rename, and `Store.movedQueue` moves its row and its probe cache with it. Then `Store.sayMovie` or `Store.sayEpisode` sets `media_kind`, removes the other kind's matches and writes the manual match.
+- The file has to move. Tried with the real stages: with only the match written, `movie-rename` said "SKIP: outside root" for files lying in the TV queue. Each rename stage takes only what is under its own queue.
+- In the page the file's view asks "A movie" or "An episode of a show" (`SayKind`, `Detail.as`), and searches TMDB for that kind.
+- Several files said to be one movie each get a folder of their own ending in their checksum. Nothing names them part 1, 2, 3: the naming format has no part.
+- `filebort movie-assign` on the command line is unchanged: it writes the match, does not check that the file is waiting, and does not move it. `filebort tv-assign` goes through `assignEpisode` and so does move a movie-queue file.
+- Stills are now the first keyframe at or after the point, 240 wide, with keyframes only decoded; `/big` is the file's own width up to 1920. After the last keyframe the frame at the point is decoded instead. `VideoDesk.stillArgs` says why.
+
 Not done in that pass, and asked for: anything in nixtune (the heart and flag, and the playback position and lyrics drift Harry reported); windowed lists in the desk's page, which is how nixtune's page stays fast (`sliceFor` and the spacer rows in its `Library.purs`); sending a library file back through the renamer after its match is said again (rule `MatchSaidOfALibraryFile` says why it is refused today).
 
 Not built, in the order I would take them: the heart and the flag on nixtune's own page (the music desk's `/v1/mark` is what it would call, through the room's nginx as the api is); the way back through the renamer for a library file whose match was wrong; windowed lists in the page; editing a movie's NFO; a label written into a file's tags.
@@ -769,7 +780,7 @@ Not built, in the order I would take them: the heart and the flag on nixtune's o
 - `app/FilebortMain.hs`: the verbs of both sides, the pipelines, the video settings.
 - `src/Filebort/`: movies and TV. `Stages` (probe, resolve, rename, sweep, move), `Library` (index, versions, nfo), `Subdl`, `Art`, `Upkeep` (pending, status, backup, repath), `Recheck` (check-names), `Keys` (keys), `Database` and `Tables` (uniDork's schema and statements), `Tmdb`, `Fetch` (curl, with keys kept off the command line), and the pure parts: `Release`, `Episode`, `Naming`, `Format`, `Resolve`, `Versions`, `Index`, `Nfo`, `Xml`, `VideoFacts`, `LocalSubs`, `Plan`.
 - `src/Nixtune/Catalog/`: music, 28 modules, a copy of nixtune's catalog under the names they have there. `Catalog` (the resident program and its stages), `Settings` (the flags), `Schema` (the tables), `Shelve`, `Name`, `Identify`, `Hear`, `Retag`, `Tidy` (putting new music away and naming it), `Verify`, `Ask`, `Print`, `Verdict` (checking a file's sound against its tags), `Analyse`, `Sound`, `Levels` (measuring), `Api` and `Report` (what a player and Prometheus read), `Machine`, `Pace` (how hard it works), and the tools: `Probe`, `Walk`, `Psql`, `Child`, `Json`, `Flac`, `Crc`, `Ascii`.
-- `test/`: 457 examples. `DeskSpec.hs` is the desk's: marks, edit requests, tag edits' pure parts, and where a quarantined video is held.
+- `test/`: 462 examples. `DeskSpec.hs` is the desk's: marks, edit requests, tag edits' pure parts, and where a quarantined video is held.
 - `packages/filebort-desk/`: the desk's page (PureScript, Deku), with its own `default.nix`, `purs.nix`, `spago.yaml` and `spago.lock`.
 - `nix/module/filebort.nix`: the one module. It imports `music.nix` (`services.filebort.music`), `video.nix` (`services.filebort.video`) and `desk.nix` (`services.filebort.desk`), holds `services.filebort.package`, and puts the one `filebort` command on the PATH.
 - `.inference/filebort.allium`: the spec, the decisions, the plan, the test results. `.inference/filebort-music.allium`: the music half's spec. `.inference/filebort-desk.allium`: the desk's.

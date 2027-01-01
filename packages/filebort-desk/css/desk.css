@@ -187,7 +187,8 @@ ul.marks small { color: var(--dim); overflow-wrap: anywhere; }
 .facts { margin: 0.3rem 0; }
 .matched { margin: 0.4rem 0; padding-left: 1.1rem; }
 .box h3 { margin: 1.3rem 0 0.5rem; font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.08em; color: var(--dim); }
-.stills { display: grid; grid-template-columns: repeat(auto-fill, minmax(11rem, 1fr)); gap: 0.5rem; }
+/* The stills are 240 wide as they come. They are shown no larger. */
+.stills { display: grid; grid-template-columns: repeat(auto-fill, minmax(7.5rem, 1fr)); gap: 0.4rem; }
 .still { position: relative; padding: 0; border: 2px solid var(--line); border-radius: 6px; overflow: hidden; background: var(--ground); cursor: zoom-in; aspect-ratio: 16 / 9; }
 .still img { width: 100%; height: 100%; object-fit: contain; display: block; }
 .still span { position: absolute; left: 0.3rem; bottom: 0.25rem; padding: 0 0.35rem; border-radius: 4px; background: rgba(8, 6, 4, 0.75); font-size: 0.78rem; }

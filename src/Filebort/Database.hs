@@ -29,6 +29,9 @@ module Filebort.Database
   , recordCandidates
   , assignManually
   , fileKind
+  , sayMovie
+  , movedQueue
+  , sayEpisode
   , forgetSeason
   , EpisodeRow (..)
   , unresolvedEpisodes
@@ -230,6 +233,35 @@ fileKind (Store db) file = do
   pure $ case rs of
     [ [ kind@(Just _), stage@(Just _), name@(Just _), path@(Just _) ] ] -> Just (txt kind, txt stage, txt name, txt path)
     _ -> Nothing
+
+-- | A person has said a waiting file is this movie, whichever queue it
+-- came in by: it is a movie from here on, any episode it was matched
+-- to is forgotten, and the movie is its match, made by hand.
+sayMovie :: Store -> Int -> Int -> IO ()
+sayMovie store@(Store db) file tmdb = atomically store $ do
+  run db [ n file ] "UPDATE files f SET media_kind = 'movie' FROM _in WHERE f.file_id = c1::bigint"
+  Psql.exec db "DELETE FROM episode_associations USING _in WHERE file_id = c1::bigint"
+  assignManually store file tmdb
+
+-- | And that it is these episodes of this show: it is an episode from
+-- here on, any movie it was matched to or offered is forgotten, and
+-- the episodes are its match, made by hand.
+sayEpisode :: Store -> Int -> Int -> Int -> [Int] -> IO ()
+sayEpisode store@(Store db) file ident season eps = atomically store $ do
+  run db [ n file ] "UPDATE files f SET media_kind = 'episode' FROM _in WHERE f.file_id = c1::bigint"
+  Psql.exec db "DELETE FROM associations USING _in WHERE file_id = c1::bigint"
+  Psql.exec db "DELETE FROM resolve_candidates USING _in WHERE file_id = c1::bigint"
+  recordEpisodeMatch store file ident season eps 100 "manual"
+
+-- | A waiting file has been moved by hand from one queue to the other
+-- (Stages.requeue): the row follows it, and so does what is kept of
+-- its probe, so that the other queue's probe stage does not read the
+-- whole file again to find what is already known.
+movedQueue :: Store -> Int -> Text -> Text -> IO ()
+movedQueue store@(Store db) file from to = atomically store $ do
+  run db [ n file, t from, t to ] "UPDATE files f SET original_path = c3 FROM _in WHERE f.file_id = c1::bigint"
+  Psql.exec db "DELETE FROM probe_cache USING _in WHERE original_path = c3"
+  Psql.exec db "UPDATE probe_cache p SET original_path = c3 FROM _in WHERE p.original_path = c2"
 
 -- | Forget what TMDB said of a season, so that it is asked again. A
 -- kept season is never asked for twice by itself, and a show still

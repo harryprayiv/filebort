@@ -2,6 +2,7 @@ module DeskSpec (spec) where
 
 import Data.ByteString.Char8 qualified as B
 import Data.Either (isLeft)
+import Filebort.Stages (requeued)
 import Filebort.VideoDesk (heldPath, posterNames, searchRows, sidecars, sortOf, stillArgs)
 import Nixtune.Catalog.Api (bodyLines)
 import Nixtune.Catalog.Desk (EditAsk (..), latest, quarantineOf, readEditAsk)
@@ -168,8 +169,21 @@ spec = do
     it "says so when the answer is not TMDB's" $ do
       searchRows "movie" "<html>" `shouldBe` Left "TMDB's answer is not JSON"
       searchRows "movie" "{\"status_code\":7}" `shouldBe` Left "TMDB's answer has no results"
-  describe "a still of a file" $
-    it "seeks before the file is read, and never to before its start" $ do
-      take 7 (stillArgs "/m/a b.mkv" 754.5 640) `shouldBe` [ "-nostdin", "-loglevel", "error", "-ss", "754.5", "-i", "/m/a b.mkv" ]
-      stillArgs "/m/a.mkv" (-3) 1280 !! 4 `shouldBe` "0.0"
-      ("scale=1280:-2" `elem` stillArgs "/m/a.mkv" 1 1280) `shouldBe` True
+  describe "a still of a file" $ do
+    it "seeks before the file is read, decodes keyframes only, and never seeks to before the start" $ do
+      take 10 (stillArgs "/m/a b.mkv" 754.5 True True) `shouldBe` [ "-nostdin", "-loglevel", "error", "-skip_frame", "nokey", "-ss", "754.5", "-noaccurate_seek", "-i", "/m/a b.mkv" ]
+      stillArgs "/m/a.mkv" (-3) False True !! 6 `shouldBe` "0.0"
+      ("scale=240:-2:flags=fast_bilinear" `elem` stillArgs "/m/a.mkv" 1 True True) `shouldBe` True
+      ("scale='min(1920,iw)':-2" `elem` stillArgs "/m/a.mkv" 1 False True) `shouldBe` True
+    it "decodes on to the second itself when told to, for the stretch after the last keyframe" $
+      take 6 (stillArgs "/m/a.mkv" 39 True False) `shouldBe` [ "-nostdin", "-loglevel", "error", "-ss", "39.0", "-i" ]
+  describe "a file changing queue" $ do
+    it "keeps its folder's name and its own under the other queue" $
+      requeued "/q/tv" "/q/movies" "/q/tv/Mini.Series.2019/Part1.mkv" `shouldBe` Just "/q/movies/Mini.Series.2019/Part1.mkv"
+    it "goes directly under the other queue when it lay directly under its own" $
+      requeued "/q/movies" "/q/tv" "/q/movies/odd.mkv" `shouldBe` Just "/q/tv/odd.mkv"
+    it "takes only its nearest folder from a deeper place" $
+      requeued "/q/tv" "/q/movies" "/q/tv/a/b/c.mkv" `shouldBe` Just "/q/movies/b/c.mkv"
+    it "is not moved from anywhere but the queue it is said to leave" $ do
+      requeued "/q/tv" "/q/movies" "/lib/TV/Show/s.mkv" `shouldBe` Nothing
+      requeued "/q/tv" "/q/movies" "/q/tv2/x.mkv" `shouldBe` Nothing

@@ -340,10 +340,62 @@ rule AssignByHand {
 -- trying to identify", "a still of the beginning of the credits so we
 -- can look at the top billing".
 
+rule KindIsThePersonsToSay {
+    -- The owner, 2026-12-31 19:00: "I found a TV show that is a mini
+    -- series and I actually cannot rename it even though I have the
+    -- correct tmdb id ready ... it is misclassified as TV when it is
+    -- actually a 3 part movie technically. We need to allow for such a
+    -- gray area."
+    --
+    -- The renamer reads a file's kind from the queue it arrived in:
+    -- the movie queue or the TV queue. That is a guess about a
+    -- download, not a fact about the work. TMDB files some mini series
+    -- as one movie and some films as a show, and the match has to be
+    -- to whatever TMDB holds.
+    ensures: a waiting file can be said to be a movie or an episode whichever queue it came in by
+    ensures: saying a file read as an episode is a movie moves the file, with the files beside it
+             that carry its name, from the TV queue to the movie queue under its folder's name;
+             makes it a movie in the renamer's table, with its path and what is kept of its probe
+             following it; removes its episode matches; and writes the movie as a match made by
+             hand. The movie rename stage names it at its next run
+    ensures: saying a file read as a movie is an episode is the same the other way: to the TV
+             queue, an episode, its movie matches and what TMDB offered for it removed, the
+             episodes written as made by hand
+    ensures: the move is a rename. Queues on different file systems are refused with that as the
+             reason, a name already taken in the other queue is refused, and a file whose row
+             could not follow is moved back
+    -- Why the file has to move. Tried 2026-12-31 with the real stages:
+    -- with the match written and the file left where it was,
+    -- movie-rename said "SKIP: outside root" for each of three files
+    -- lying in the TV queue, and tv-rename the same for a file in the
+    -- movie queue. Each rename stage takes only what is under its own
+    -- queue. The first draft of this rule said the file was named
+    -- "from where it lies". It was wrong.
+    -- Tried after the change, PostgreSQL 16, files read by the real
+    -- tv-probe and movie-probe: three parts of a mini series in the TV
+    -- queue, said to be one movie, went to the movie queue with a
+    -- subtitle beside the first, were found already read by movie-probe
+    -- (0 to probe), and were renamed by movie-rename; a file in the
+    -- movie queue said to be S2 E4 of a show went to the TV queue and
+    -- was renamed by tv-rename to "Severance - S02E04 - ...".
+    ensures: the page asks "a movie" or "an episode of a show" in the file's own view, set at first
+             to what the renamer read, and searches TMDB for that kind
+    -- Several files said to be one movie (the three parts of a mini
+    -- series TMDB holds as a film) are each named as that movie, each
+    -- in a folder of its own that ends in its checksum, as two copies
+    -- of a movie are (seen in the test above). NOT BUILT: a name that
+    -- says "part 1". The naming format has no part, so the library
+    -- holds three entries of the one film and nothing says their order
+    -- but their lengths and what you remember.
+    -- `filebort movie-assign` on the command line is uniDork's verb and
+    -- is unchanged: it writes the match and does not change the kind.
+}
+
 rule EpisodeAssignedByHand {
     when: `filebort tv-assign FILE SHOW SEASON EPISODE[,EPISODE]`, or POST /v1/assign-episode at
           the video desk with a file's id, a show's TMDB number, a season and one or more episodes
-    requires: the file is one the renamer read as an episode; a TMDB key is configured
+    requires: the file is waiting (KindIsThePersonsToSay: its kind is not asked); a TMDB key is
+              configured
     ensures: TMDB is asked for the show and for the season, and every episode named must be in it
     ensures: then the file's matches are replaced by these, as made by hand at confidence 100,
              which tv-resolve never replaces
@@ -402,9 +454,28 @@ rule FileIsShownWhole {
 
 rule StillsOfAFile {
     when: GET /v1/still/ID/N at the video desk, N a thousandth of the file's length from 0 to 999
-    ensures: one frame of the file from that point, as a JPEG 640 wide; with /big after it, 1280
-    ensures: ffmpeg seeks to the point before it reads, so a frame costs a short read wherever
-             the file is, and at most two are made at a time
+    ensures: the first keyframe at or after that point, as a JPEG 240 wide: small, for a row of them
+    ensures: with /big after it, the same keyframe at the file's own width, or 1920 if it is wider.
+             The page asks for that one only when a still is opened
+    ensures: ffmpeg seeks before it reads and decodes keyframes only (-skip_frame nokey), so a
+             still is one frame decoded however long the stretch between keyframes is; at most two
+             are made at a time
+    ensures: after a file's last keyframe there is none to give, and the frame at the point itself
+             is decoded instead
+    -- So the time under a still in the page is the point asked for,
+    -- and the picture is from up to one stretch of keyframes later.
+    -- Tried 2026-12-31 on a 4K H.264 file with 12.5 s between
+    -- keyframes, ffmpeg 6.1: a small still 0.13 s and 3 kB, where the
+    -- first version took 1.49 s and 11 kB; the large one 0.14 s and
+    -- 77 kB at 1920 wide. The first draft of this rule said "at or
+    -- before": comparing the stills with frames taken exactly showed
+    -- it is at or after, and that a point in the last stretch gave
+    -- nothing, which is what the last ensures is for.
+    -- The owner, 2026-12-31 19:00: "we need them to be tiny and VERY
+    -- easy for ffmpeg to generate. I don't want full res unless I click
+    -- on one of them." The first version decoded from the keyframe up
+    -- to the point asked for, which is up to a whole stretch of frames,
+    -- and scaled to 640.
     ensures: the reply may be kept by a browser for a day; the desk keeps none
     ensures: a file that is not where the database says, or has no length, is answered 404
     -- The page asks for a few from the start (opening titles), a few
@@ -558,7 +629,7 @@ rule PageIsOnlyItsModel {
     ensures: a reply to a list asked for before the list was asked for again is dropped
     ensures: test/ModelSpec.purs tries update's rules under node in the build, and a case that
              fails stops the build
-    -- 45 cases on 2026-12-31 (evening), compiled with purs 0.15.16 from
+    -- 49 cases on 2026-12-31 (19:30), compiled with purs 0.15.16 from
     -- the 82 packages spago.lock names and no others.
 }
 

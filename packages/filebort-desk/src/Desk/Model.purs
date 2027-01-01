@@ -179,6 +179,9 @@ type Found = { tmdb :: String, title :: String, original :: String, date :: Stri
 type Detail =
   { id :: String
   , file :: Maybe FileInfo
+  -- What the person says the file is, "movie" or "episode": at first
+  -- what the renamer read it as, which is only the queue it came in by.
+  , as :: String
   , marks :: Array MarkOn
   , q :: String
   , year :: String
@@ -354,6 +357,7 @@ data Action
   | CloseFile
   | GotFile String (Either String Rows)
   | GotFileMarks String (Either String Rows)
+  | SayKind String
   | TypeFind String
   | TypeYear String
   | Find
@@ -931,7 +935,7 @@ update action s = case action of
 
   OpenFile id ->
     let
-      s1 = detailed s { detail = Just { id, file: Nothing, marks: [], q: "", year: "", asked: false, found: [], show: Nothing, season: "", episodes: "", number: "", at: "", extra: [], big: Nothing } }
+      s1 = detailed s { detail = Just { id, file: Nothing, as: "movie", marks: [], q: "", year: "", asked: false, found: [], show: Nothing, season: "", episodes: "", number: "", at: "", extra: [], big: Nothing } }
     in
       Tuple s1 (fileAgain s1 <> fileMarks s1)
 
@@ -960,7 +964,7 @@ update action s = case action of
                     <> (filter (\m -> cell 0 m == "episode") lines <#> \m -> cell 2 m <> " S" <> cell 3 m <> " E" <> cell 4 m <> (if cell 5 m == "" then "" else "  " <> cell 5 m) <> "  \x00b7  TMDB " <> cell 1 m <> "  \x00b7  " <> cell 6 m <> ", " <> cell 7 m <> "%")
               }
             first' = d.file == Nothing
-            d1 = d { file = Just file, q = if first' then file.readTitle else d.q, year = if first' then file.readYear else d.year }
+            d1 = d { file = Just file, as = if first' then file.kind else d.as, q = if first' then file.readTitle else d.q, year = if first' then file.readYear else d.year }
             s1 = detailed s { detail = Just d1 }
           in
             -- A file that is waiting, with a title read from its name,
@@ -974,6 +978,12 @@ update action s = case action of
     Just d, Right lines | d.id == id -> Tuple (remarked s { detail = Just d { marks = lines <#> \r -> { subject: cell 0 r, kind: cell 1 r, value: cell 2 r, id: whole 3 r } } }) []
     _, _ -> Tuple s []
 
+  -- The file is a movie, or an episode of a show, whatever the renamer
+  -- read it as. What TMDB answered for the other kind is put away.
+  SayKind kind -> case s.detail of
+    Just d | d.as /= kind -> Tuple (detailed s { detail = Just d { as = kind, found = [], asked = false, show = Nothing } }) []
+    _ -> Tuple s []
+
   TypeFind text -> typing (_ { q = text })
   TypeYear text -> typing (_ { year = text })
   TypeSeason text -> typing (_ { season = text })
@@ -984,7 +994,7 @@ update action s = case action of
   Find -> case s.detail of
     Just d | trim d.q /= "" ->
       let
-        kind = if map _.kind d.file == Just "episode" then "tv" else "movie"
+        kind = if d.as == "episode" then "tv" else "movie"
         q = trim d.q
         asking =
           if isImdb q then [ line [ "imdb", q ] ]
@@ -1030,7 +1040,8 @@ update action s = case action of
     Just d -> case d.show, map _.folder d.file of
       Just found, Just folder ->
         let
-          files = map _.id (filter (\w -> w.folder == folder) s.waiting)
+          -- Every waiting file of that folder, whichever queue it is in.
+          files = nub (map _.id (filter (\w -> w.folder == folder) s.waiting) <> map _.id (filter (\p -> p.folder == folder) s.pending) <> [ d.id ])
         in
           if null files then Tuple s { said = "No waiting file is in that folder." } []
           else Tuple s { said = "Reading " <> show (length files) <> " names against " <> found.title <> "." } [ Post VideoDesk "/v1/assign-show" ([ line [ "show", found.tmdb ] ] <> map (\f -> line [ "file", f ]) files) GotFolder ]
